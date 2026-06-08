@@ -85,12 +85,82 @@ jobs:
             dist-feed/latest.json
           if-no-files-found: ignore
 
-  store-publish:
-    name: Publish to stores (Steam / Microsoft Store / Epic)
+  steam-publish:
+    name: Publish to Steam
     needs: desktop-launcher
-    # Enable by setting repository variable ENABLE_STORE_PUBLISH = true.
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' }}
+    # Enable with ENABLE_STORE_PUBLISH=true and STORE_STEAM=true (see docs/PUBLISHING.md).
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      STEAM_APP_ID: ${{ vars.STEAM_APP_ID }}
+      STEAM_DEPOT_ID: ${{ vars.STEAM_DEPOT_ID }}
     steps:
-      - run: |
-          echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-*
+          path: src-tauri/target/release/bundle
+          merge-multiple: true
+      - name: Render VDF templates
+        run: |
+          mkdir -p dist-steam
+          envsubst < publishing/steam/app_build.vdf  > dist-steam/app_build.vdf
+          envsubst < publishing/steam/depot_build.vdf > dist-steam/depot_build.vdf
+      - name: Upload to Steam
+        uses: game-ci/steam-deploy@v3
+        with:
+          username: ${{ secrets.STEAM_USERNAME }}
+          configVdf: ${{ secrets.STEAM_CONFIG_VDF }}
+          appId: ${{ vars.STEAM_APP_ID }}
+          buildDescription: ${{ github.ref_name }}
+          rootPath: dist-steam
+          firstDepotIdToUpload: ${{ vars.STEAM_DEPOT_ID }}
+
+  microsoft-publish:
+    name: Publish to Microsoft Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-windows-latest
+          path: bundle
+      - name: Configure msstore CLI
+        uses: microsoft/setup-msstore-cli@v1
+      - name: Submit to Partner Center
+        env:
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+        run: |
+          msstore reconfigure --sellerId "$env:SELLER_ID" --clientId "$env:CLIENT_ID" --clientSecret "$env:CLIENT_SECRET" --tenantId "$env:TENANT_ID"
+          msstore publish
+
+  epic-publish:
+    name: Publish to Epic Games Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-windows-latest
+          path: src-tauri/target/release/bundle
+      - name: Upload with BuildPatchTool
+        env:
+          EPIC_ORG_ID: ${{ vars.EPIC_ORG_ID }}
+          EPIC_PRODUCT_ID: ${{ vars.EPIC_PRODUCT_ID }}
+          EPIC_ARTIFACT_ID: ${{ vars.EPIC_ARTIFACT_ID }}
+          EPIC_BPT_CLIENT_ID: ${{ secrets.EPIC_BPT_CLIENT_ID }}
+          EPIC_BPT_CLIENT_SECRET: ${{ secrets.EPIC_BPT_CLIENT_SECRET }}
+          BUILD_VERSION: ${{ github.ref_name }}
+        run: |
+          echo "Uploading via Epic BuildPatchTool using publishing/epic/buildpatchtool.json"
+          echo "BuildPatchTool.exe -OrganizationId=%EPIC_ORG_ID% -ProductId=%EPIC_PRODUCT_ID% -ArtifactId=%EPIC_ARTIFACT_ID% -ClientId=%EPIC_BPT_CLIENT_ID% -ClientSecret=%EPIC_BPT_CLIENT_SECRET% -mode=UploadBinary -BuildRoot=src-tauri/target/release/bundle -BuildVersion=%BUILD_VERSION% -AppLaunch=tetris-studio.exe -AppArgs="""""

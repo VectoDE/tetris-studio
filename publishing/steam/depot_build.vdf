@@ -1,0 +1,16 @@
+// Steam depot build script referenced by app_build.vdf.
+"DepotBuild"
+{
+	"DepotID" "${STEAM_DEPOT_ID}"
+	"ContentRoot" "../../src-tauri/target/release/bundle/"
+
+	"FileMapping"
+	{
+		"LocalPath" "*"
+		"DepotPath" "."
+		"recursive" "1"
+	}
+
+	"FileExclusion" "*.pdb"
+	"FileExclusion" "*.sig"
+}

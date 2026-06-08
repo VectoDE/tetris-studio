@@ -1,0 +1,18 @@
+// Steamworks app build script for `steamcmd +run_app_build`.
+// Replace ${STEAM_APP_ID} / depot ids via the publish CI (envsubst) and set the
+// content root to the built launcher bundle. Requires a Steamworks partner
+// account; the actual upload is gated on STEAM_USERNAME / STEAM_CONFIG_VDF
+// secrets in CI.
+"AppBuild"
+{
+	"AppID" "${STEAM_APP_ID}"
+	"Desc" "Tetris Studio Release build"
+
+	"ContentRoot" "../../src-tauri/target/release/bundle/"
+	"BuildOutput" "../../dist-steam/output/"
+
+	"Depots"
+	{
+		"${STEAM_DEPOT_ID}" "depot_build.vdf"
+	}
+}
