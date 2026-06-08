@@ -44,7 +44,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
+      - run: |
+          echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
 
   store-publish:
     name: Publish to stores (Steam / Microsoft Store / Epic)
@@ -53,4 +54,5 @@ jobs:
     if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - run: echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
+      - run: |
+          echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
