@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Game } from "./game";
 import { Board } from "./board";
-import { BOARD_WIDTH, TOTAL_ROWS } from "./constants";
+import { BOARD_WIDTH, TOTAL_ROWS, SPAWN_Y } from "./constants";
 
 function playing(seed = 1): Game {
   const g = new Game({ seed, gravity: false });
@@ -66,6 +66,19 @@ describe("Game", () => {
     expect(g.holdPiece()).toBe(true);
     expect(g.hold).toBe("T");
     expect(g.holdPiece()).toBe(false);
+  });
+
+  it("hold swap into a blocked spawn triggers game over", () => {
+    const g = playing();
+    g.hold = "I";
+    g.active = { type: "O", rotation: 0, x: 4, y: 5 };
+    // Fill the spawn rows so the swapped-in piece cannot be placed.
+    for (let c = 0; c < BOARD_WIDTH; c++) {
+      g.board.grid[SPAWN_Y][c] = "Z";
+      g.board.grid[SPAWN_Y + 1][c] = "Z";
+    }
+    g.holdPiece();
+    expect(g.status).toBe("gameover");
   });
 
   it("gravity moves the piece down over time", () => {

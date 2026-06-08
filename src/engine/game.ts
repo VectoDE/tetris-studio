@@ -216,6 +216,11 @@ export class Game {
       this.gravityTimer = 0;
       this.lockTimer = 0;
       this.lockResets = 0;
+      this.lastMoveWasRotation = false;
+      this.lastKickIndex = 0;
+      if (!this.board.isValid(this.active)) {
+        this.status = "gameover";
+      }
     }
     this.canHold = false;
     return true;
