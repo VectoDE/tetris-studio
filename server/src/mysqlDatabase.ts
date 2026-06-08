@@ -8,6 +8,7 @@ import type {
   RankingRecord,
   ReplayRecord,
   SaveRecord,
+  TelemetryEvent,
 } from "../../src/server/db";
 
 /**
@@ -185,6 +186,21 @@ export class MysqlDatabase implements Database {
        ON DUPLICATE KEY UPDATE data=VALUES(data), updated_at=VALUES(updated_at)`,
       [s.accountId, s.data, s.updatedAt],
     );
+  }
+
+  async recordTelemetry(e: TelemetryEvent): Promise<void> {
+    await this.pool.execute(
+      "INSERT INTO telemetry (account_id, event, payload, created_at) VALUES (?, ?, ?, ?)",
+      [e.accountId, e.event, e.payload, e.createdAt],
+    );
+  }
+
+  async countTelemetry(event: string): Promise<number> {
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      "SELECT COUNT(*) AS n FROM telemetry WHERE event = ?",
+      [event],
+    );
+    return Number(rows[0]?.n ?? 0);
   }
 
   async close(): Promise<void> {

@@ -8,8 +8,12 @@ import { applyRankedResult } from "../../src/server/rankingService";
 import { currentSeason } from "../../src/competitive/season";
 import { login, registerAccount } from "../../src/server/accountService";
 import { loadSave, syncSave } from "../../src/server/saveService";
+import { recordEvent } from "../../src/server/telemetryService";
+import { createGameMetrics } from "../../src/telemetry/metrics";
 import { scryptHasher } from "./scryptHasher";
 import { randomUUID } from "node:crypto";
+
+const metrics = createGameMetrics();
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -58,6 +62,31 @@ const http = createServer((req, res) => {
     return;
   }
 
+  // Prometheus scrape endpoint.
+  if (req.method === "GET" && req.url === "/metrics") {
+    metrics.set("tetris_matches_active", gateway.matchCount());
+    metrics.set("tetris_players_online", gateway.playerCount());
+    res.writeHead(200, { "content-type": "text/plain; version=0.0.4" });
+    res.end(metrics.render());
+    return;
+  }
+
+  // Client telemetry ingest (validated against an event allowlist).
+  if (req.method === "POST" && req.url === "/telemetry") {
+    void (async () => {
+      try {
+        const { event, accountId, payload } = JSON.parse(await readBody(req));
+        const out = await recordEvent(db, { event, accountId, payload });
+        res.writeHead(out.ok ? 202 : 422, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
+    })();
+    return;
+  }
+
   // Anti-cheat replay submission: re-simulated server-side before storage.
   if (req.method === "POST" && req.url === "/replay") {
     void (async () => {
@@ -65,6 +94,8 @@ const http = createServer((req, res) => {
         const body = await readBody(req);
         const input = JSON.parse(body);
         const out = await submitReplay(db, input);
+        metrics.inc("tetris_replays_submitted_total");
+        if (!out.accepted) metrics.inc("tetris_replays_rejected_total");
         res.writeHead(out.accepted ? 200 : 422, { "content-type": "application/json" });
         res.end(JSON.stringify(out));
       } catch {

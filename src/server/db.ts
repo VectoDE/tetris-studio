@@ -64,6 +64,13 @@ export interface SaveRecord {
   updatedAt: number;
 }
 
+export interface TelemetryEvent {
+  accountId: string | null;
+  event: string;
+  payload: string | null;
+  createdAt: number;
+}
+
 export interface Database {
   createAccount(a: Account): Promise<void>;
   getAccountByEmail(email: string): Promise<Account | null>;
@@ -85,6 +92,9 @@ export interface Database {
   getSave(accountId: string): Promise<SaveRecord | null>;
   putSave(s: SaveRecord): Promise<void>;
 
+  recordTelemetry(e: TelemetryEvent): Promise<void>;
+  countTelemetry(event: string): Promise<number>;
+
   close(): Promise<void>;
 }
 
@@ -97,6 +107,7 @@ export class InMemoryDatabase implements Database {
   private replays = new Map<string, ReplayRecord>();
   private rankings = new Map<string, RankingRecord>();
   private saves = new Map<string, SaveRecord>();
+  private telemetry: TelemetryEvent[] = [];
 
   private rankKey(accountId: string, season: number): string {
     return `${season}:${accountId}`;
@@ -171,6 +182,14 @@ export class InMemoryDatabase implements Database {
 
   async putSave(s: SaveRecord): Promise<void> {
     this.saves.set(s.accountId, s);
+  }
+
+  async recordTelemetry(e: TelemetryEvent): Promise<void> {
+    this.telemetry.push(e);
+  }
+
+  async countTelemetry(event: string): Promise<number> {
+    return this.telemetry.filter((t) => t.event === event).length;
   }
 
   async close(): Promise<void> {

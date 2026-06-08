@@ -177,4 +177,8 @@ export class Gateway {
   matchCount(): number {
     return this.matches.size;
   }
+
+  playerCount(): number {
+    return this.conns.size;
+  }
 }

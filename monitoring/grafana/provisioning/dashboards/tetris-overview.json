@@ -1,0 +1,41 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "schemaVersion": 39,
+  "title": "Tetris Studio — Live Service Overview",
+  "tags": ["tetris"],
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Players online",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 0 },
+      "targets": [{ "expr": "tetris_players_online", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Active matches",
+      "type": "stat",
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 0 },
+      "targets": [{ "expr": "tetris_matches_active", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Matches started (rate)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [{ "expr": "rate(tetris_matches_total[5m])", "refId": "A" }]
+    },
+    {
+      "id": 4,
+      "title": "Replays submitted vs rejected",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "rate(tetris_replays_submitted_total[5m])", "refId": "A" },
+        { "expr": "rate(tetris_replays_rejected_total[5m])", "refId": "B" }
+      ]
+    }
+  ]
+}
