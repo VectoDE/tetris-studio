@@ -1,6 +1,7 @@
 import { Game, type GameConfig } from "../engine/game";
+import { NES_PHYSICS } from "../engine/physics";
 
-export type ModeId = "marathon" | "sprint" | "ultra";
+export type ModeId = "marathon" | "sprint" | "ultra" | "classic" | "zen" | "daily";
 
 export interface ModeDef {
   id: ModeId;
@@ -43,7 +44,45 @@ export const MODES: Record<ModeId, ModeDef> = {
     primary: "score",
     config: { startLevel: 1 },
   },
+  classic: {
+    id: "classic",
+    name: "Classic (NES)",
+    description: "Frame-accurate NES physics: no hold, no hard drop.",
+    lineGoal: 0,
+    timeLimitMs: 0,
+    primary: "score",
+    config: { startLevel: 0, physics: NES_PHYSICS },
+  },
+  zen: {
+    id: "zen",
+    name: "Zen",
+    description: "Endless, relaxed play. No goal, no clock.",
+    lineGoal: 0,
+    timeLimitMs: 0,
+    primary: "lines",
+    config: { startLevel: 1 },
+  },
+  daily: {
+    id: "daily",
+    name: "Daily Challenge",
+    description: "Everyone plays the same seeded board today.",
+    lineGoal: 40,
+    timeLimitMs: 0,
+    primary: "time",
+    config: { startLevel: 1 },
+  },
 };
+
+/**
+ * Deterministic seed for the daily challenge: the same UTC calendar day yields
+ * the same board for every player worldwide.
+ */
+export function dailySeed(date: Date = new Date()): number {
+  const y = date.getUTCFullYear();
+  const m = date.getUTCMonth() + 1;
+  const d = date.getUTCDate();
+  return (y * 10000 + m * 100 + d) >>> 0;
+}
 
 export interface RunResult {
   mode: ModeId;
