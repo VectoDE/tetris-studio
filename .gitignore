@@ -4,3 +4,8 @@ dist
 .DS_Store
 .vite
 coverage
+dist-feed
+
+# Tauri
+src-tauri/target
+src-tauri/gen

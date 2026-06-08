@@ -34,18 +34,56 @@ jobs:
   # ---- Later phases (disabled until configured) -------------------------------
 
   desktop-launcher:
-    name: Build launcher installers (Windows / Linux / Steam Deck)
+    name: Build launcher installers (Windows / macOS / Linux / Steam Deck)
     needs: web
     # Enable by setting repository variable ENABLE_DESKTOP_BUILDS = true.
     if: ${{ vars.ENABLE_DESKTOP_BUILDS == 'true' }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - run: npm ci
+      - name: Build launcher (+ updater artifacts)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${{ matrix.args }}
+      - name: Generate update feed
+        run: >
+          node scripts/generate-update-feed.mjs
+          --version ${{ github.ref_name }}
+          --base-url ${{ vars.UPDATE_BASE_URL }}
+          --out dist-feed/latest.json
+      - name: Upload launcher artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}
+          path: |
+            src-tauri/target/**/release/bundle/**
+            dist-feed/latest.json
+          if-no-files-found: ignore
 
   store-publish:
     name: Publish to stores (Steam / Microsoft Store / Epic)
