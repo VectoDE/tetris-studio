@@ -1,0 +1,24 @@
+{
+  "name": "tetris-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tetris Studio Release - modern, retro-styled, scalable Tetris. Phase 1: singleplayer web MVP.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint . --ext .ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "@typescript-eslint/eslint-plugin": "^8.18.0",
+    "@typescript-eslint/parser": "^8.18.0",
+    "eslint": "^8.57.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}
