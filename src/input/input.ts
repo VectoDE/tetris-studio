@@ -165,6 +165,8 @@ export class InputController {
         if (game) game.softDropping = false;
         this.gamepadSoftDrop = false;
       }
+      // Stop any auto-shift (DAS) that the stick was driving.
+      if (this.dasDir !== 0) this.dasDir = 0;
       this.prevGamepad = [];
       return;
     }
