@@ -3,8 +3,17 @@ import { MatchRoom } from "./match";
 import {
   PROTOCOL_VERSION,
   type ClientMessage,
+  type QueueKind,
   type ServerMessage,
 } from "./protocol";
+
+/** Emitted when a match concludes, so the runtime can persist rankings. */
+export interface MatchResult {
+  matchId: string;
+  kind: QueueKind;
+  winnerId: string | null;
+  playerIds: string[];
+}
 
 export interface Socket {
   readonly id: string;
@@ -31,12 +40,15 @@ export class Gateway {
   private conns = new Map<string, Conn>();
   private matchmaker = new Matchmaker();
   private matches = new Map<string, MatchRoom>();
+  private matchKind = new Map<string, QueueKind>();
   private now: () => number;
   private makeSeed: () => number;
+  private onResult: ((r: MatchResult) => void) | null;
 
-  constructor(opts: { now?: () => number; makeSeed?: () => number } = {}) {
+  constructor(opts: { now?: () => number; makeSeed?: () => number; onResult?: (r: MatchResult) => void } = {}) {
     this.now = opts.now ?? (() => Date.now());
     this.makeSeed = opts.makeSeed ?? (() => (seedCounter++ * 2654435761) >>> 0);
+    this.onResult = opts.onResult ?? null;
   }
 
   connect(socket: Socket): void {
@@ -76,7 +88,7 @@ export class Gateway {
           conn.socket.send({ t: "queued", kind: msg.kind });
           return;
         }
-        this.startMatch(pair.a.id, pair.b.id);
+        this.startMatch(pair.a.id, pair.b.id, msg.kind);
         return;
       }
 
@@ -110,11 +122,12 @@ export class Gateway {
     }
   }
 
-  private startMatch(aId: string, bId: string): void {
+  private startMatch(aId: string, bId: string, kind: QueueKind): void {
     const seed = this.makeSeed();
     const matchId = `m_${seed.toString(36)}`;
     const room = new MatchRoom({ seed, playerIds: [aId, bId] });
     this.matches.set(matchId, room);
+    this.matchKind.set(matchId, kind);
     for (const id of [aId, bId]) {
       const conn = this.conns.get(id);
       if (!conn) continue;
@@ -130,12 +143,20 @@ export class Gateway {
     if (!room) return;
     room.eliminate(playerId);
     if (room.finished) {
-      for (const id of room.players.keys()) {
+      const playerIds = [...room.players.keys()];
+      for (const id of playerIds) {
         this.conns.get(id)?.socket.send({ t: "result", winnerId: room.winnerId });
         const conn = this.conns.get(id);
         if (conn) conn.matchId = null;
       }
+      this.onResult?.({
+        matchId,
+        kind: this.matchKind.get(matchId) ?? "casual",
+        winnerId: room.winnerId,
+        playerIds,
+      });
       this.matches.delete(matchId);
+      this.matchKind.delete(matchId);
     }
   }
 

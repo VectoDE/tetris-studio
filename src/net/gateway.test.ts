@@ -88,6 +88,22 @@ describe("Gateway", () => {
     expect(g.matchCount()).toBe(0);
   });
 
+  it("emits a result hook with the queue kind on match end", () => {
+    const results: { kind: string; winnerId: string | null; playerIds: string[] }[] = [];
+    let n = 0;
+    const g = new Gateway({ now: () => 0, makeSeed: () => 1 + n++, onResult: (r) => results.push(r) });
+    const a = new FakeSocket("a");
+    const b = new FakeSocket("b");
+    hello(g, a);
+    hello(g, b);
+    g.message("a", { t: "queue", kind: "ranked" });
+    g.message("b", { t: "queue", kind: "ranked" });
+    g.message("b", { t: "topout" });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ kind: "ranked", winnerId: "a" });
+    expect(results[0].playerIds.sort()).toEqual(["a", "b"]);
+  });
+
   it("answers pings", () => {
     const g = gateway();
     const s = new FakeSocket("p1");

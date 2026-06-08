@@ -4,6 +4,8 @@ import { Gateway, type Socket } from "../../src/net/gateway";
 import { parseClientMessage, type ServerMessage } from "../../src/net/protocol";
 import { InMemoryDatabase, type Database } from "../../src/server/db";
 import { submitReplay } from "../../src/server/replayService";
+import { applyRankedResult } from "../../src/server/rankingService";
+import { currentSeason } from "../../src/competitive/season";
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -21,7 +23,17 @@ async function createDatabase(): Promise<Database> {
 
 const db = await createDatabase();
 
-const gateway = new Gateway();
+const gateway = new Gateway({
+  onResult: (r) => {
+    // Persist ELO only for ranked 1v1 results with a decisive winner.
+    if (r.kind !== "ranked" || !r.winnerId || r.playerIds.length !== 2) return;
+    const loserId = r.playerIds.find((id) => id !== r.winnerId);
+    if (!loserId) return;
+    void applyRankedResult(db, currentSeason(), r.winnerId, loserId).catch((e) =>
+      console.error("[ranking] failed to persist result", e),
+    );
+  },
+});
 
 function readBody(req: import("node:http").IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -55,6 +67,16 @@ const http = createServer((req, res) => {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ accepted: false, reason: "bad_request" }));
       }
+    })();
+    return;
+  }
+
+  if (req.method === "GET" && req.url?.startsWith("/leaderboard")) {
+    void (async () => {
+      const season = currentSeason();
+      const entries = await db.topRankings(season, 100);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ season, entries }));
     })();
     return;
   }
