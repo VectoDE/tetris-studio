@@ -45,6 +45,7 @@ export class InputController {
   private arrTimer = 0;
   private dasDir: Dir = 0;
   private prevGamepad: boolean[] = [];
+  private gamepadSoftDrop = false;
 
   constructor(private hooks: InputHooks, cfg: InputConfig = DEFAULT_INPUT) {
     this.cfg = cfg;
@@ -156,7 +157,17 @@ export class InputController {
   private pollGamepad(): void {
     const pads = typeof navigator !== "undefined" && navigator.getGamepads ? navigator.getGamepads() : [];
     const pad = pads && pads[0];
-    if (!pad) return;
+    if (!pad) {
+      // Gamepad disconnected: clear any soft drop it was driving so the
+      // piece doesn't keep dropping with no way to stop it.
+      if (this.gamepadSoftDrop) {
+        const game = this.hooks.getGame();
+        if (game) game.softDropping = false;
+        this.gamepadSoftDrop = false;
+      }
+      this.prevGamepad = [];
+      return;
+    }
     const game = this.hooks.getGame();
     const pressed = pad.buttons.map((b) => b.pressed);
     const edge = (i: number): boolean => !!pressed[i] && !this.prevGamepad[i];
@@ -168,7 +179,9 @@ export class InputController {
     else if (right && this.dasDir !== 1) this.startShift(1, game);
     else if (!left && !right && this.dasDir !== 0) this.dasDir = 0;
 
-    if (game) game.softDropping = pressed[13] || pad.axes[1] > 0.5;
+    const softDrop = pressed[13] || pad.axes[1] > 0.5;
+    if (game) game.softDropping = softDrop;
+    this.gamepadSoftDrop = softDrop;
     if (edge(0)) game?.rotate(1); // A
     if (edge(1)) game?.rotate(-1); // B
     if (edge(12)) game?.hardDrop(); // Dpad up
