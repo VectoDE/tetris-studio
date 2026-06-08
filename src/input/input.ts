@@ -46,6 +46,7 @@ export class InputController {
   private dasDir: Dir = 0;
   private prevGamepad: boolean[] = [];
   private gamepadSoftDrop = false;
+  private gamepadDasActive = false;
 
   constructor(private hooks: InputHooks, cfg: InputConfig = DEFAULT_INPUT) {
     this.cfg = cfg;
@@ -165,8 +166,12 @@ export class InputController {
         if (game) game.softDropping = false;
         this.gamepadSoftDrop = false;
       }
-      // Stop any auto-shift (DAS) that the stick was driving.
-      if (this.dasDir !== 0) this.dasDir = 0;
+      // Stop only the auto-shift (DAS) the stick was driving; never touch
+      // keyboard-driven DAS (pollGamepad runs every frame even without a pad).
+      if (this.gamepadDasActive) {
+        this.dasDir = 0;
+        this.gamepadDasActive = false;
+      }
       this.prevGamepad = [];
       return;
     }
@@ -177,9 +182,16 @@ export class InputController {
     // Standard gamepad mapping.
     const left = pressed[14] || pad.axes[0] < -0.5;
     const right = pressed[15] || pad.axes[0] > 0.5;
-    if (left && this.dasDir !== -1) this.startShift(-1, game);
-    else if (right && this.dasDir !== 1) this.startShift(1, game);
-    else if (!left && !right && this.dasDir !== 0) this.dasDir = 0;
+    if (left && this.dasDir !== -1) {
+      this.startShift(-1, game);
+      this.gamepadDasActive = true;
+    } else if (right && this.dasDir !== 1) {
+      this.startShift(1, game);
+      this.gamepadDasActive = true;
+    } else if (!left && !right && this.gamepadDasActive) {
+      this.dasDir = 0;
+      this.gamepadDasActive = false;
+    }
 
     const softDrop = pressed[13] || pad.axes[1] > 0.5;
     if (game) game.softDropping = softDrop;
