@@ -3,6 +3,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { Gateway, type Socket } from "../../src/net/gateway";
 import { parseClientMessage, type ServerMessage } from "../../src/net/protocol";
 import { InMemoryDatabase, type Database } from "../../src/server/db";
+import { submitReplay } from "../../src/server/replayService";
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -19,9 +20,20 @@ async function createDatabase(): Promise<Database> {
 }
 
 const db = await createDatabase();
-void db; // persistence services are wired per-feature; keep a live handle here.
 
 const gateway = new Gateway();
+
+function readBody(req: import("node:http").IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 2_000_000) reject(new Error("payload too large"));
+    });
+    req.on("end", () => resolve(body));
+    req.on("error", reject);
+  });
+}
 
 const http = createServer((req, res) => {
   if (req.url === "/health") {
@@ -29,6 +41,39 @@ const http = createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, matches: gateway.matchCount() }));
     return;
   }
+
+  // Anti-cheat replay submission: re-simulated server-side before storage.
+  if (req.method === "POST" && req.url === "/replay") {
+    void (async () => {
+      try {
+        const body = await readBody(req);
+        const input = JSON.parse(body);
+        const out = await submitReplay(db, input);
+        res.writeHead(out.accepted ? 200 : 422, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch {
+        res.writeHead(400, { "content-type": "application/json" });
+        res.end(JSON.stringify({ accepted: false, reason: "bad_request" }));
+      }
+    })();
+    return;
+  }
+
+  const replayMatch = req.method === "GET" && req.url?.match(/^\/replay\/([\w-]+)$/);
+  if (replayMatch) {
+    void (async () => {
+      const replay = await db.getReplay(replayMatch[1]);
+      if (!replay) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(replay));
+    })();
+    return;
+  }
+
   res.writeHead(404);
   res.end();
 });
