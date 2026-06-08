@@ -7,6 +7,7 @@ import type {
   Profile,
   RankingRecord,
   ReplayRecord,
+  SaveRecord,
 } from "../../src/server/db";
 
 /**
@@ -166,6 +167,24 @@ export class MysqlDatabase implements Database {
       wins: r.wins,
       losses: r.losses,
     }));
+  }
+
+  async getSave(accountId: string): Promise<SaveRecord | null> {
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      "SELECT * FROM saves WHERE account_id = ? LIMIT 1",
+      [accountId],
+    );
+    if (!rows.length) return null;
+    const r = rows[0];
+    return { accountId: r.account_id, data: r.data, updatedAt: Number(r.updated_at) };
+  }
+
+  async putSave(s: SaveRecord): Promise<void> {
+    await this.pool.execute(
+      `INSERT INTO saves (account_id, data, updated_at) VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE data=VALUES(data), updated_at=VALUES(updated_at)`,
+      [s.accountId, s.data, s.updatedAt],
+    );
   }
 
   async close(): Promise<void> {

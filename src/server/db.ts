@@ -57,6 +57,13 @@ export interface LeaderboardEntry {
   losses: number;
 }
 
+export interface SaveRecord {
+  accountId: string;
+  /** Serialized PlayerSave blob (cloud save). */
+  data: string;
+  updatedAt: number;
+}
+
 export interface Database {
   createAccount(a: Account): Promise<void>;
   getAccountByEmail(email: string): Promise<Account | null>;
@@ -75,6 +82,9 @@ export interface Database {
   upsertRanking(r: RankingRecord): Promise<void>;
   topRankings(season: number, limit: number): Promise<LeaderboardEntry[]>;
 
+  getSave(accountId: string): Promise<SaveRecord | null>;
+  putSave(s: SaveRecord): Promise<void>;
+
   close(): Promise<void>;
 }
 
@@ -86,6 +96,7 @@ export class InMemoryDatabase implements Database {
   private matches = new Map<string, MatchRecord>();
   private replays = new Map<string, ReplayRecord>();
   private rankings = new Map<string, RankingRecord>();
+  private saves = new Map<string, SaveRecord>();
 
   private rankKey(accountId: string, season: number): string {
     return `${season}:${accountId}`;
@@ -152,6 +163,14 @@ export class InMemoryDatabase implements Database {
         wins: r.wins,
         losses: r.losses,
       }));
+  }
+
+  async getSave(accountId: string): Promise<SaveRecord | null> {
+    return this.saves.get(accountId) ?? null;
+  }
+
+  async putSave(s: SaveRecord): Promise<void> {
+    this.saves.set(s.accountId, s);
   }
 
   async close(): Promise<void> {

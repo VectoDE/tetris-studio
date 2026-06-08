@@ -6,6 +6,10 @@ import { InMemoryDatabase, type Database } from "../../src/server/db";
 import { submitReplay } from "../../src/server/replayService";
 import { applyRankedResult } from "../../src/server/rankingService";
 import { currentSeason } from "../../src/competitive/season";
+import { login, registerAccount } from "../../src/server/accountService";
+import { loadSave, syncSave } from "../../src/server/saveService";
+import { scryptHasher } from "./scryptHasher";
+import { randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.PORT ?? 8080);
 
@@ -66,6 +70,74 @@ const http = createServer((req, res) => {
       } catch {
         res.writeHead(400, { "content-type": "application/json" });
         res.end(JSON.stringify({ accepted: false, reason: "bad_request" }));
+      }
+    })();
+    return;
+  }
+
+  if (req.method === "POST" && req.url === "/auth/register") {
+    void (async () => {
+      try {
+        const { email, username, password } = JSON.parse(await readBody(req));
+        const out = await registerAccount(db, scryptHasher, { id: randomUUID(), email, username, password });
+        res.writeHead(out.ok ? 201 : 422, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
+    })();
+    return;
+  }
+
+  if (req.method === "POST" && req.url === "/auth/login") {
+    void (async () => {
+      try {
+        const { email, password } = JSON.parse(await readBody(req));
+        const out = await login(db, scryptHasher, email, password);
+        res.writeHead(out.ok ? 200 : 401, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch {
+        res.writeHead(400);
+        res.end();
+      }
+    })();
+    return;
+  }
+
+  const profileMatch = req.method === "GET" && req.url?.match(/^\/profile\/([\w-]+)$/);
+  if (profileMatch) {
+    void (async () => {
+      const profile = await db.getProfile(profileMatch[1]);
+      if (!profile) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(profile));
+    })();
+    return;
+  }
+
+  const saveMatch = req.url?.match(/^\/save\/([\w-]+)$/);
+  if (saveMatch && (req.method === "GET" || req.method === "POST")) {
+    void (async () => {
+      const accountId = saveMatch[1];
+      if (req.method === "GET") {
+        const save = await loadSave(db, accountId);
+        res.writeHead(save ? 200 : 404, { "content-type": "application/json" });
+        res.end(save ? JSON.stringify(save) : "");
+        return;
+      }
+      try {
+        const incoming = JSON.parse(await readBody(req));
+        const out = await syncSave(db, accountId, incoming);
+        res.writeHead(out.ok ? 200 : 422, { "content-type": "application/json" });
+        res.end(JSON.stringify(out));
+      } catch {
+        res.writeHead(400);
+        res.end();
       }
     })();
     return;

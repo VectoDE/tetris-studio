@@ -116,3 +116,13 @@ CREATE TABLE IF NOT EXISTS telemetry (
   PRIMARY KEY (id),
   KEY idx_telemetry_event (event)
 ) ENGINE=InnoDB;
+
+-- Cloud save: one synced blob per account (last-write-wins by updated_at).
+CREATE TABLE IF NOT EXISTS saves (
+  account_id CHAR(36)   NOT NULL,
+  data       LONGTEXT   NOT NULL,
+  updated_at BIGINT     NOT NULL,
+  PRIMARY KEY (account_id),
+  CONSTRAINT fk_save_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
