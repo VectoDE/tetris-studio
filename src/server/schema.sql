@@ -1,0 +1,118 @@
+-- Tetris Studio — MySQL 8 schema (InnoDB, utf8mb4).
+-- Single source of truth for accounts, profiles, matches, replays, rankings.
+-- Redis (separate) is used only for ephemeral realtime/cache state.
+
+CREATE DATABASE IF NOT EXISTS tetris
+  CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE tetris;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id           CHAR(36)     NOT NULL,
+  email        VARCHAR(255) NOT NULL,
+  username     VARCHAR(32)  NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  created_at   BIGINT       NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_accounts_email (email),
+  UNIQUE KEY uq_accounts_username (username)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS profiles (
+  account_id   CHAR(36)     NOT NULL,
+  display_name VARCHAR(32)  NOT NULL,
+  country      CHAR(2)      NULL,
+  avatar       VARCHAR(128) NULL,
+  level        INT          NOT NULL DEFAULT 1,
+  xp           INT          NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id),
+  CONSTRAINT fk_profiles_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id         CHAR(36)     NOT NULL,
+  account_id CHAR(36)     NOT NULL,
+  token      VARCHAR(255) NOT NULL,
+  expires_at BIGINT       NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_sessions_token (token),
+  CONSTRAINT fk_sessions_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS matches (
+  id         CHAR(36) NOT NULL,
+  mode       VARCHAR(32) NOT NULL,
+  seed       BIGINT   NOT NULL,
+  started_at BIGINT   NOT NULL,
+  ended_at   BIGINT   NOT NULL,
+  winner_id  CHAR(36) NULL,
+  PRIMARY KEY (id),
+  KEY idx_matches_mode (mode),
+  CONSTRAINT fk_matches_winner FOREIGN KEY (winner_id)
+    REFERENCES accounts (id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS match_players (
+  match_id   CHAR(36) NOT NULL,
+  account_id CHAR(36) NOT NULL,
+  placement  INT      NOT NULL,
+  PRIMARY KEY (match_id, account_id),
+  CONSTRAINT fk_mp_match FOREIGN KEY (match_id)
+    REFERENCES matches (id) ON DELETE CASCADE,
+  CONSTRAINT fk_mp_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS replays (
+  id         CHAR(36) NOT NULL,
+  match_id   CHAR(36) NOT NULL,
+  account_id CHAR(36) NOT NULL,
+  seed       BIGINT   NOT NULL,
+  input_log  LONGTEXT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_replays_match (match_id),
+  CONSTRAINT fk_replays_match FOREIGN KEY (match_id)
+    REFERENCES matches (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rankings (
+  account_id CHAR(36) NOT NULL,
+  season     INT      NOT NULL,
+  rating     INT      NOT NULL DEFAULT 1000,
+  wins       INT      NOT NULL DEFAULT 0,
+  losses     INT      NOT NULL DEFAULT 0,
+  PRIMARY KEY (account_id, season),
+  KEY idx_rankings_season_rating (season, rating DESC),
+  CONSTRAINT fk_rankings_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS achievements (
+  account_id CHAR(36)    NOT NULL,
+  code       VARCHAR(64) NOT NULL,
+  unlocked_at BIGINT     NOT NULL,
+  PRIMARY KEY (account_id, code),
+  CONSTRAINT fk_ach_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS cosmetics (
+  account_id CHAR(36)    NOT NULL,
+  item_code  VARCHAR(64) NOT NULL,
+  equipped   TINYINT(1)  NOT NULL DEFAULT 0,
+  acquired_at BIGINT     NOT NULL,
+  PRIMARY KEY (account_id, item_code),
+  CONSTRAINT fk_cos_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS telemetry (
+  id         BIGINT AUTO_INCREMENT,
+  account_id CHAR(36) NULL,
+  event      VARCHAR(64) NOT NULL,
+  payload    JSON NULL,
+  created_at BIGINT NOT NULL,
+  PRIMARY KEY (id),
+  KEY idx_telemetry_event (event)
+) ENGINE=InnoDB;

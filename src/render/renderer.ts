@@ -1,7 +1,7 @@
 import { BOARD_WIDTH, BUFFER_ROWS, PIECE_CELLS, VISIBLE_ROWS } from "../engine/constants";
 import { Board } from "../engine/board";
 import type { Game } from "../engine/game";
-import type { PieceType } from "../engine/types";
+import type { Cell, PieceType } from "../engine/types";
 import type { Theme } from "./theme";
 
 const CELL = 30;
@@ -27,6 +27,11 @@ export class Renderer {
 
   setTheme(theme: Theme): void {
     this.theme = theme;
+  }
+
+  private cellColor(cell: Cell): string {
+    if (cell === "G") return this.theme.garbage;
+    return cell ? this.theme.pieces[cell] : this.theme.background;
   }
 
   private setupCanvas(canvas: HTMLCanvasElement, w: number, h: number): void {
@@ -79,7 +84,7 @@ export class Renderer {
     for (let row = BUFFER_ROWS; row < game.board.height; row++) {
       for (let col = 0; col < BOARD_WIDTH; col++) {
         const cell = game.board.grid[row][col];
-        if (cell) this.drawCell(ctx, col, row - BUFFER_ROWS, this.theme.pieces[cell]);
+        if (cell) this.drawCell(ctx, col, row - BUFFER_ROWS, this.cellColor(cell));
       }
     }
 
