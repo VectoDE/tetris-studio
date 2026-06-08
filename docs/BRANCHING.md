@@ -4,10 +4,16 @@ This repo uses a strict, gated promotion pipeline. Code only reaches production 
 **earning its way up** one stage at a time — never by a direct push.
 
 ```
-feature/*  ──PR──▶  development  ──PR──▶  testing  ──auto──▶  main  ──▶  release
-   you           CI gate        CI gate     full suite      prod      web + (later)
-                                            green ⇒ auto-PR            launcher/stores
+feature/*  ──PR──▶  development  ──PR──▶  testing  ──auto──▶  main
+   you           CI gate        CI gate     full suite      prod
+                                            green ⇒ auto-PR    │
+                                                               ▼
+                                                        release pipeline
+                                                     (release.yml on main:
+                                                      web + later launcher/stores)
 ```
+
+`release` is a **pipeline stage** that runs on `main` (via `release.yml`), not a branch.
 
 ## The three long-lived branches
 

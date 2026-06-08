@@ -36,8 +36,9 @@ Three long-lived branches:
 | `testing` | Pre-production; **everything** is tested here | Full suite; on green it auto-opens/auto-merges a PR to `main` |
 | `main` | **Live / production** | Release pipeline (web build now; launcher + stores + updates later) |
 
-**Strict promotion flow (mandatory):** `feature/* → development → testing → main → release`.
-Nothing is committed directly to `testing` or `main`; code only *earns* its way up by passing
+**Strict promotion flow (mandatory):** `feature/* → development → testing → main`, after which
+the **release pipeline** (`release.yml`) runs on `main`. `release` is a pipeline stage, not a
+branch. Nothing is committed directly to `testing` or `main`; code only *earns* its way up by passing
 the gate at each stage. Direct pushes to `main` were used **once** to seed the empty repo and
 for the CI hotfix that made the workflows parseable — from now on every change follows the
 flow above. See [`docs/BRANCHING.md`](docs/BRANCHING.md) for the exact rules and the
