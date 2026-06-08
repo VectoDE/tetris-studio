@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tetris Studio Release</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Title / menu screen -->
+      <section id="menu" class="screen active">
+        <div class="menu-card">
+          <h1 class="logo">TETRIS<span>STUDIO</span></h1>
+          <p class="tagline">Release Edition &middot; Phase 1 MVP</p>
+
+          <div class="menu-group">
+            <label>Mode</label>
+            <div id="mode-buttons" class="button-row"></div>
+            <p id="mode-desc" class="mode-desc"></p>
+          </div>
+
+          <div class="menu-group">
+            <label>Theme</label>
+            <div id="theme-buttons" class="button-row"></div>
+          </div>
+
+          <button id="start-btn" class="primary">PLAY</button>
+
+          <div class="menu-group">
+            <label>Best results</label>
+            <ol id="menu-scores" class="scores"></ol>
+          </div>
+
+          <p class="controls-hint">
+            Move: &larr; &rarr; / A D &nbsp;&middot;&nbsp; Soft: &darr; / S &nbsp;&middot;&nbsp;
+            Hard: Space &nbsp;&middot;&nbsp; Rotate: &uarr;/X &amp; Z &nbsp;&middot;&nbsp;
+            Hold: C/Shift &nbsp;&middot;&nbsp; Pause: Esc &nbsp;&middot;&nbsp; Restart: R
+          </p>
+        </div>
+      </section>
+
+      <!-- Game screen -->
+      <section id="game" class="screen">
+        <div class="play-area">
+          <aside class="panel left">
+            <div class="panel-box">
+              <h2>Hold</h2>
+              <canvas id="hold-canvas"></canvas>
+            </div>
+            <div class="panel-box stats">
+              <div><span>Score</span><b id="stat-score">0</b></div>
+              <div><span>Lines</span><b id="stat-lines">0</b></div>
+              <div><span>Level</span><b id="stat-level">1</b></div>
+              <div id="stat-time-row"><span>Time</span><b id="stat-time">0:00.00</b></div>
+            </div>
+          </aside>
+
+          <div class="board-wrap">
+            <canvas id="board-canvas"></canvas>
+            <div class="crt-overlay" aria-hidden="true"></div>
+            <div id="goal-banner" class="goal-banner"></div>
+
+            <div id="pause-overlay" class="overlay hidden">
+              <div class="overlay-card">
+                <h2>Paused</h2>
+                <button id="resume-btn" class="primary">Resume</button>
+                <button id="quit-btn">Quit to menu</button>
+              </div>
+            </div>
+
+            <div id="over-overlay" class="overlay hidden">
+              <div class="overlay-card">
+                <h2 id="over-title">Game Over</h2>
+                <ul id="over-stats" class="over-stats"></ul>
+                <button id="again-btn" class="primary">Play again</button>
+                <button id="menu-btn">Menu</button>
+              </div>
+            </div>
+          </div>
+
+          <aside class="panel right">
+            <div class="panel-box">
+              <h2>Next</h2>
+              <canvas id="next-canvas"></canvas>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

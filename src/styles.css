@@ -1,0 +1,319 @@
+:root {
+  --bg: #06060d;
+  --panel: #11111f;
+  --panel-2: #181830;
+  --accent: #31c7ef;
+  --accent-2: #b14df0;
+  --text: #e6e6f0;
+  --muted: #8a8ab0;
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background:
+    radial-gradient(circle at 50% 0%, #14142a 0%, var(--bg) 60%) fixed;
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+#app {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.screen {
+  display: none;
+  width: 100%;
+}
+.screen.active {
+  display: flex;
+  justify-content: center;
+}
+
+/* ---------- Menu ---------- */
+.menu-card {
+  background: rgba(17, 17, 31, 0.85);
+  border: 1px solid #2a2a44;
+  border-radius: 16px;
+  padding: 28px 32px;
+  width: min(440px, 94vw);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+}
+
+.logo {
+  font-size: 40px;
+  letter-spacing: 4px;
+  margin: 0;
+  font-weight: 800;
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.logo span {
+  display: block;
+  font-size: 18px;
+  letter-spacing: 10px;
+  color: var(--muted);
+  -webkit-text-fill-color: var(--muted);
+}
+.tagline {
+  color: var(--muted);
+  margin-top: 4px;
+  font-size: 13px;
+}
+
+.menu-group {
+  margin-top: 20px;
+}
+.menu-group > label {
+  display: block;
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 2px;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid #2f2f55;
+  background: var(--panel-2);
+  color: var(--text);
+  padding: 9px 14px;
+  border-radius: 10px;
+  transition: transform 0.05s ease, border-color 0.15s ease, background 0.15s ease;
+}
+button:hover {
+  border-color: var(--accent);
+}
+button:active {
+  transform: translateY(1px);
+}
+button.selected {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, rgba(49, 199, 239, 0.25), rgba(177, 77, 240, 0.15));
+}
+button.primary {
+  width: 100%;
+  margin-top: 20px;
+  padding: 13px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 2px;
+  border-color: var(--accent);
+  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  color: #06060d;
+}
+
+.mode-desc {
+  color: var(--muted);
+  font-size: 13px;
+  min-height: 18px;
+  margin: 8px 0 0;
+}
+
+.scores {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 13px;
+  max-height: 130px;
+  overflow: auto;
+}
+.scores li {
+  margin: 3px 0;
+}
+.scores b {
+  color: var(--text);
+}
+
+.controls-hint {
+  margin-top: 22px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* ---------- Game ---------- */
+.play-area {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 160px;
+}
+.panel-box {
+  background: rgba(17, 17, 31, 0.8);
+  border: 1px solid #2a2a44;
+  border-radius: 12px;
+  padding: 12px;
+}
+.panel-box h2 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.panel-box canvas {
+  width: 100%;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.stats div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 14px;
+  padding: 5px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+.stats span {
+  color: var(--muted);
+}
+.stats b {
+  font-variant-numeric: tabular-nums;
+}
+
+.board-wrap {
+  position: relative;
+  border: 2px solid #2a2a44;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #000;
+}
+#board-canvas {
+  display: block;
+  height: min(78vh, 600px);
+  width: auto;
+  image-rendering: pixelated;
+}
+
+/* ---------- CRT effect ---------- */
+.crt-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: screen;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0) 2px,
+      rgba(0, 0, 0, 0.28) 3px,
+      rgba(0, 0, 0, 0.28) 4px
+    );
+}
+.crt-overlay::before {
+  /* RGB split + phosphor glow + vignette */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 120% at 50% 50%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.55) 100%);
+  box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.6);
+}
+.crt-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.06) 50%),
+    linear-gradient(90deg, rgba(255, 0, 0, 0.04), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.04));
+  background-size: 100% 3px, 4px 100%;
+  animation: flicker 0.15s infinite;
+}
+@keyframes flicker {
+  0% { opacity: 0.92; }
+  50% { opacity: 1; }
+  100% { opacity: 0.95; }
+}
+body.no-crt .crt-overlay {
+  display: none;
+}
+
+.goal-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: var(--accent);
+  text-shadow: 0 0 8px rgba(49, 199, 239, 0.6);
+  pointer-events: none;
+}
+
+/* ---------- Overlays ---------- */
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 4, 12, 0.78);
+  backdrop-filter: blur(2px);
+  z-index: 5;
+}
+.overlay.hidden {
+  display: none;
+}
+.overlay-card {
+  text-align: center;
+  padding: 24px;
+  width: 80%;
+}
+.overlay-card h2 {
+  margin-top: 0;
+  letter-spacing: 3px;
+}
+.overlay-card button {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
+}
+.over-stats {
+  list-style: none;
+  padding: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+.over-stats li {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+.over-stats b {
+  color: var(--text);
+}
+
+@media (max-width: 620px) {
+  .panel {
+    width: 96px;
+  }
+  #board-canvas {
+    height: min(70vh, 520px);
+  }
+}

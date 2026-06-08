@@ -1,0 +1,56 @@
+name: Release (main)
+
+# Production pipeline. Runs when code reaches `main` (live / production).
+# Phase 1: builds and publishes the web app artifact.
+# Later phases (desktop launcher installers, Steam / Microsoft Store / Epic
+# publishing, auto-update feeds, achievements sync) are wired as gated jobs that
+# stay disabled until the corresponding repo variables + secrets are configured.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  web:
+    name: Build web app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run build
+      - name: Upload web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: tetris-studio-web
+          path: dist
+
+  # ---- Later phases (disabled until configured) -------------------------------
+
+  desktop-launcher:
+    name: Build launcher installers (Windows / Linux / Steam Deck)
+    needs: web
+    # Enable by setting repository variable ENABLE_DESKTOP_BUILDS = true.
+    if: ${{ vars.ENABLE_DESKTOP_BUILDS == 'true' }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
+
+  store-publish:
+    name: Publish to stores (Steam / Microsoft Store / Epic)
+    needs: desktop-launcher
+    # Enable by setting repository variable ENABLE_STORE_PUBLISH = true.
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
