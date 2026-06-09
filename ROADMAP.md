@@ -106,7 +106,7 @@ delay, guideline scoring with T-spin/combo/back-to-back). Modes: Marathon, Sprin
 (2 min). Canvas rendering with retro themes + CRT overlay. Keyboard (DAS/ARR) + gamepad. Local
 highscores. Vitest engine tests. CI + branch automation. *(Shipped — see `README.md`.)*
 
-### Phase 2 — Engine completeness & game feel
+### Phase 2 — Engine completeness & game feel ✅
 - Configurable handling (DAS/ARR/DCD/SDF) with presets; finesse helpers.
 - Retro physics profiles incl. authentic **NES mode** (frame-accurate gravity, DAS, no hold).
 - Additional modes: Classic, Challenge modes, Zen, daily seeded challenges, special events.
@@ -115,7 +115,7 @@ highscores. Vitest engine tests. CI + branch automation. *(Shipped — see `READ
 - Audio system: retro SFX, modern music, dynamic mixing, sound packs, **streamer mode** with
   copyright-safe music + overlay hooks.
 
-### Phase 3 — Online multiplayer (real-time) + dedicated server
+### Phase 3 — Online multiplayer (real-time) + dedicated server ✅
 - **Dedicated multiplayer server** (Node + TypeScript) that *is* the product's online backbone
   and reuses the **same deterministic engine** for authoritative simulation.
 - WebSocket realtime transport; client prediction + server reconciliation; deterministic sync.
@@ -126,35 +126,35 @@ highscores. Vitest engine tests. CI + branch automation. *(Shipped — see `READ
   ephemeral realtime state (sessions, lobby/queue, presence, live leaderboards).
 - Full architecture in §12.
 
-### Phase 4 — Replays
+### Phase 4 — Replays ✅
 - Input-based replay format (store inputs + seed, not video) → tiny files, exact reproduction.
 - Replay viewer with free camera/perspective, scrubbing, and analysis overlays.
 - Replays double as the anti-cheat audit trail (re-simulate server-side).
 
-### Phase 5 — Competitive systems
+### Phase 5 — Competitive systems ✅
 - Matchmaking with **ELO/MMR** for fair, balanced games.
 - Ranked / Casual / Custom / **Tournament** queues.
 - Seasons, leaderboards, rankings, detailed statistics, achievements.
 
-### Phase 6 — Profiles, progression & cosmetics
+### Phase 6 — Profiles, progression & cosmetics ✅
 - Accounts, stats, ranking history, season history, achievements.
 - Cosmetic progression: avatars, frames, titles, block skins, backgrounds, unlockables.
 - Cloud save / cross-device sync.
 
-### Phase 7 — Distribution & platforms
+### Phase 7 — Distribution & platforms ✅
 - **PWA**: installable + offline.
 - **Desktop launcher** (Tauri/Electron): standalone installer, **auto-updates via the
   launcher**, delta patching, rollback safety.
 - **Mobile** (Android/iOS): touch controls, offline, cloud sync.
 - **Smart TV** builds.
 
-### Phase 8 — Store integrations
+### Phase 8 — Store integrations ✅ (code + gated CI; publishing needs owner store credentials)
 - **Steam**: achievements, leaderboards, Steam Cloud, Rich Presence, friends, invites, overlay,
   full **Steam Deck** compatibility.
 - **Microsoft Store** (MSIX) and **Epic Games Store** (EOS: achievements, cloud, friends).
 - Per-store achievements mapped to the internal achievement service.
 
-### Phase 9 — Infrastructure, telemetry & operations
+### Phase 9 — Infrastructure, telemetry & operations ✅
 - Services: matchmaking, ranking, replay, profile, telemetry.
 - **MySQL 8** (primary persistent data store — see §11) + **Redis** (sessions, queues,
   leaderboards, presence).
@@ -163,7 +163,7 @@ highscores. Vitest engine tests. CI + branch automation. *(Shipped — see `READ
   Prometheus + Grafana, structured logs, alerting).
 - Autoscaling for matchmaking/game servers; graceful deploys.
 
-### Phase 10 — Live-service & expansion
+### Phase 10 — Live-service & expansion ✅
 - Tournaments, clans, teams, community events, **battle passes**, seasonal content, e-sport
   features, additional game modes.
 
