@@ -1,0 +1,51 @@
+name: Runner probe (temporary)
+
+# Temporary: checks the isolation of the vectode runner pod (security context, service account
+# token, network). Reachability only, no secrets. Removed again after the check.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    strategy:
+      matrix:
+        n: [1, 2]
+    runs-on: [self-hosted, vectode]
+    timeout-minutes: 10
+    steps:
+      - name: Security context
+        run: |
+          echo "start: $(date -u +%H:%M:%S)"
+          echo "uid/gid: $(id -u)/$(id -g)"
+          echo "memory.max: $(cat /sys/fs/cgroup/memory.max 2>/dev/null)"
+          grep -E '^(NoNewPrivs|Seccomp|CapEff|CapPrm|CapBnd):' /proc/self/status
+          if [ -e /var/run/secrets/kubernetes.io/serviceaccount ]; then echo "SA token dir: PRESENT"; else echo "SA token dir: absent"; fi
+          sudo -n true 2>/dev/null && echo "sudo: WORKS" || echo "sudo: blocked"
+          node --version; pnpm --version; google-chrome --version
+      - name: Network
+        run: |
+          probe() {
+            rc=0; timeout 5 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null || rc=$?
+            case $rc in 0) r=open ;; 124) r=timeout ;; *) r=refused ;; esac
+            echo "$r $3 ($1:$2)"
+          }
+          probe 10.43.0.1 443 "API service IP"
+          probe kubernetes.default.svc.cluster.local 443 "kubernetes.default"
+          probe 169.254.169.254 80 "metadata"
+          probe 45.84.196.19 443 "own public IP 443"
+          probe 45.84.196.19 80 "own public IP 80"
+          probe 172.30.0.2 443 "Traefik (Docker proxy net)"
+          probe 172.17.0.1 22 "Docker bridge gateway"
+          probe 10.66.0.1 22 "WireGuard host"
+          probe 10.66.0.1 5432 "PostgreSQL on WireGuard"
+          probe 10.42.0.1 10250 "node/kubelet via pod gateway"
+          probe 192.168.1.1 80 "RFC1918 192.168"
+          probe github.com 443 "github.com"
+          probe registry.npmjs.org 443 "registry.npmjs.org"
+          probe example.com 80 "internet 80"
+      - name: Hold for the quota overlap
+        run: |
+          sleep 90
+          echo "end: $(date -u +%H:%M:%S)"
