@@ -115,8 +115,10 @@ jobs:
           done
           git show "$LEGACY_SCHEMA_REV:src/server/schema.sql" | docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/001-replay-unique-ranked-guards.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/002-device-token-generation.sql
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW CREATE TABLE replays\G" | grep uq_replays_match_account >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM match_players LIKE 'input_digest'" | grep input_digest >/dev/null
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM accounts LIKE 'device_generation'" | grep device_generation >/dev/null
           docker rm -f mysql-legacy >/dev/null
       - name: Start the gateway and run an API smoke test
         run: |
@@ -131,8 +133,13 @@ jobs:
           if [ "$ok" != 1 ]; then docker logs gateway; exit 1; fi
           base=http://127.0.0.1:8080
           curl -fsS -X POST -d '{"email":"ci@example.com","username":"cismoke","password":"ci-smoke-password"}' "$base/auth/register"
-          token="$(curl -fsS -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login" | jq -r .token)"
+          login="$(curl -fsS -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login")"
+          token="$(jq -r .token <<<"$login")"
+          device="$(jq -r .deviceToken <<<"$login")"
           echo "::add-mask::$token"
+          echo "::add-mask::$device"
+          # Device token checked against the stored account (id + generation).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "{\"email\":\"ci@example.com\",\"password\":\"ci-smoke-password\",\"deviceToken\":\"$device\"}" "$base/auth/login")" = 200
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/auth/logout-all")" = 204
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401

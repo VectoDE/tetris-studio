@@ -13,6 +13,11 @@ export interface Account {
   username: string;
   passwordHash: string;
   createdAt: number;
+  /**
+   * Device-token generation (missing = 0). Raised by "sign out everywhere" and
+   * by a password change; device tokens carry it, so older ones stop counting.
+   */
+  deviceGeneration?: number;
 }
 
 export interface Profile {
@@ -95,7 +100,12 @@ export interface Database {
   createAccount(a: Account): Promise<void>;
   getAccountByEmail(email: string): Promise<Account | null>;
   getAccountById(id: string): Promise<Account | null>;
+  /** Re-hash with current parameters after a good login (same password, device tokens stay valid). */
   updatePasswordHash(accountId: string, passwordHash: string): Promise<void>;
+  /** New password (change or reset): stores the hash and raises the device-token generation. */
+  setPassword(accountId: string, passwordHash: string): Promise<void>;
+  /** Raise the device-token generation: every device token issued so far stops counting. */
+  revokeDeviceTokens(accountId: string): Promise<void>;
 
   createSession(s: SessionRecord): Promise<void>;
   getSession(tokenHash: string): Promise<SessionRecord | null>;
@@ -187,6 +197,16 @@ export class InMemoryDatabase implements Database {
   async updatePasswordHash(accountId: string, passwordHash: string): Promise<void> {
     const a = this.accounts.get(accountId);
     if (a) this.accounts.set(accountId, { ...a, passwordHash });
+  }
+
+  async setPassword(accountId: string, passwordHash: string): Promise<void> {
+    const a = this.accounts.get(accountId);
+    if (a) this.accounts.set(accountId, { ...a, passwordHash, deviceGeneration: (a.deviceGeneration ?? 0) + 1 });
+  }
+
+  async revokeDeviceTokens(accountId: string): Promise<void> {
+    const a = this.accounts.get(accountId);
+    if (a) this.accounts.set(accountId, { ...a, deviceGeneration: (a.deviceGeneration ?? 0) + 1 });
   }
 
   async createSession(s: SessionRecord): Promise<void> {

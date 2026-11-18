@@ -240,30 +240,47 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-const signedPart = (accountId: string, emailKey: string, nonce: string, exp: number) =>
-  `tetris-device-v1|${accountId}|${emailKey}|${nonce}|${exp}`;
+/** The account a device token is issued for or checked against (current DB row). */
+export interface DeviceAccount {
+  id: string;
+  /** Raised by "sign out everywhere" and password changes (missing = 0). */
+  deviceGeneration?: number;
+}
+
+const generationOf = (a: DeviceAccount) => a.deviceGeneration ?? 0;
+
+const signedPart = (accountId: string, emailKey: string, generation: number, nonce: string, exp: number) =>
+  `device-v2|${accountId}|${emailKey}|${generation}|${nonce}|${exp}`;
 
 /**
  * Device token `<accountId>.<nonce>.<expiry>.<hmac>`; the MAC also covers the
- * normalised e-mail, so a token only fits the account it was issued for.
+ * normalised e-mail and the account's device-token generation, so a token
+ * only fits the account it was issued for and stops counting once the
+ * generation is raised (sign out everywhere, password change).
  */
 export async function issueDeviceToken(
   sign: DeviceSigner,
-  accountId: string,
+  account: DeviceAccount,
   emailKey: string,
   nonce: string,
   now: number,
 ): Promise<string | null> {
-  if (!ACCOUNT_ID_RE.test(accountId) || !NONCE_RE.test(nonce)) return null;
+  if (!ACCOUNT_ID_RE.test(account.id) || !NONCE_RE.test(nonce)) return null;
   const exp = now + DEVICE_TOKEN_TTL_MS;
-  return `${accountId}.${nonce}.${exp}.${await sign(signedPart(accountId, emailKey, nonce, exp))}`;
+  return `${account.id}.${nonce}.${exp}.${await sign(signedPart(account.id, emailKey, generationOf(account), nonce, exp))}`;
 }
 
-/** True only for an unexpired token signed by this server for exactly this account. */
+/**
+ * True only for an unexpired token signed by this server for exactly this
+ * account in its current generation. `account` is the row currently stored
+ * for the e-mail (null if none): a token of a deleted account never fits a
+ * new account with the same e-mail, because the account id differs.
+ */
 export async function verifyDeviceToken(
   sign: DeviceSigner,
   token: unknown,
   emailKey: string,
+  account: DeviceAccount | null,
   now: number,
 ): Promise<boolean> {
   if (typeof token !== "string" || token.length > 512) return false;
@@ -273,5 +290,6 @@ export async function verifyDeviceToken(
   if (!ACCOUNT_ID_RE.test(accountId) || !NONCE_RE.test(nonce) || !/^\d{1,15}$/.test(expRaw)) return false;
   const exp = Number(expRaw);
   if (exp <= now || exp > now + DEVICE_TOKEN_TTL_MS) return false;
-  return constantTimeEqual(mac, await sign(signedPart(accountId, emailKey, nonce, exp)));
+  if (!account || account.id !== accountId) return false;
+  return constantTimeEqual(mac, await sign(signedPart(accountId, emailKey, generationOf(account), nonce, exp)));
 }

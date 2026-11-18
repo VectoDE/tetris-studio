@@ -60,6 +60,17 @@ export class MysqlDatabase implements Database {
     await this.pool.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", [passwordHash, accountId]);
   }
 
+  async setPassword(accountId: string, passwordHash: string): Promise<void> {
+    await this.pool.execute(
+      "UPDATE accounts SET password_hash = ?, device_generation = device_generation + 1 WHERE id = ?",
+      [passwordHash, accountId],
+    );
+  }
+
+  async revokeDeviceTokens(accountId: string): Promise<void> {
+    await this.pool.execute("UPDATE accounts SET device_generation = device_generation + 1 WHERE id = ?", [accountId]);
+  }
+
   async createSession(s: SessionRecord): Promise<void> {
     await this.pool.execute(
       "INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
@@ -352,6 +363,7 @@ export class MysqlDatabase implements Database {
       username: r.username,
       passwordHash: r.password_hash,
       createdAt: Number(r.created_at),
+      deviceGeneration: Number(r.device_generation ?? 0),
     };
   }
 }

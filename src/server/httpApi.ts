@@ -197,7 +197,14 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       const emailKey = loginEmailKey(b.email, b.password);
       if (emailKey === null) return invalidCredentials();
       const backoffKey = emailKey + "|" + ip;
-      const known = deps.signDevice ? await verifyDeviceToken(deps.signDevice, b.deviceToken, emailKey, now()) : false;
+      const signDevice = deps.signDevice;
+      // The token is checked against the account stored now (id and device
+      // generation), so tokens from before a sign-out-everywhere, a password
+      // change or a deleted account do not count.
+      const known =
+        signDevice !== undefined && typeof b.deviceToken === "string"
+          ? await verifyDeviceToken(signDevice, b.deviceToken, emailKey, await deps.db.getAccountByEmail(emailKey), now())
+          : false;
       const challengeToken =
         typeof b.challengeToken === "string" && b.challengeToken.length <= 4096 ? b.challengeToken : null;
       const challengeRequired = () =>
@@ -252,9 +259,11 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (!out.ok) return invalidCredentials();
       loginBackoff.reset(backoffKey);
       accountGuard.release(reservation);
-      const deviceToken = deps.signDevice
-        ? await issueDeviceToken(deps.signDevice, out.accountId, emailKey, deps.tokens.randomToken().slice(0, 32), now())
-        : null;
+      const account = signDevice ? await deps.db.getAccountById(out.accountId) : null;
+      const deviceToken =
+        signDevice && account
+          ? await issueDeviceToken(signDevice, account, emailKey, deps.tokens.randomToken().slice(0, 32), now())
+          : null;
       const session = await issueSession(deps.db, deps.tokens, out.accountId, now());
       revoked({ sessionIds: session.evicted });
       const payload = { ok: true, accountId: out.accountId, token: session.token, expiresAt: session.expiresAt };
@@ -276,6 +285,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (rl) return rl;
       const accountId = await sessionAccount(req);
       if (!accountId) return unauthorized();
+      // Device tokens first: no window in which an old token still counts.
+      await deps.db.revokeDeviceTokens(accountId);
       const sessionIds = await revokeAllSessions(deps.db, accountId);
       revoked({ accountId, sessionIds });
       return { status: 204 };

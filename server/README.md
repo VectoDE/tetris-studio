@@ -34,9 +34,13 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
   so nobody can lock out the owner from elsewhere, plus per-account limits
   (constants in `src/server/loginGuard.ts`, `LOGIN_LIMITS`):
   - After a successful login the server returns a `deviceToken` (HMAC-SHA256
-    over account, e-mail, nonce and expiry, 90 days, secret
-    `DEVICE_TOKEN_SECRET`). Only such a token makes a device "known"; the IP
-    address or a client-chosen ID never does.
+    over account, e-mail, device-token generation, nonce and expiry, 90 days,
+    secret `DEVICE_TOKEN_SECRET`). Only such a token makes a device "known";
+    the IP address or a client-chosen ID never does. The token is checked
+    against the account stored now: "sign out everywhere" and a password
+    change raise the generation (all device tokens of the account stop
+    counting), and a token of a deleted account never fits a new account with
+    the same e-mail (different account id).
   - Unknown devices: every failure counts, also while throttled. From 10
     failures in 15 min the account is throttled. Without a challenge, password
     checks of unknown devices then run one at a time per account with a pause
@@ -112,6 +116,7 @@ compose). Existing databases are upgraded with the scripts in
 
 ```bash
 mysql -u <admin> -p tetris < src/server/migrations/001-replay-unique-ranked-guards.sql
+mysql -u <admin> -p tetris < src/server/migrations/002-device-token-generation.sql
 ```
 
 ## Health

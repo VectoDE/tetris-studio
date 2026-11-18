@@ -3,6 +3,7 @@ import { InMemoryDatabase } from "./db";
 import { bodyLimitFor, createApi, type ApiRequest } from "./httpApi";
 import { DEVICE_TOKEN_TTL_MS, issueDeviceToken, LOGIN_LIMITS, verifyDeviceToken } from "./loginGuard";
 import { fakeHasher, testTokens } from "./testSupport";
+import { setAccountPassword } from "./accountService";
 import { defaultInventory } from "../progression/cosmetics";
 import { emptyCareer, type PlayerSave } from "../progression/cloudSave";
 import { ReplayRecorder, serializeReplay, simulateReplay } from "../replay/replay";
@@ -145,21 +146,76 @@ describe("httpApi: authentication", () => {
     expect(out.filter((r) => r.status === 429)).toHaveLength(6);
   });
 
-  it("device tokens: only an unexpired token signed for exactly this account is accepted", async () => {
+  it("device tokens: only an unexpired token signed for exactly this account and generation is accepted", async () => {
     const t0 = 5_000_000;
     const nonce = "0123456789abcdef0123456789abcdef";
-    const token = await issueDeviceToken(sign, "id1", "a@b.com", nonce, t0);
+    const acct = { id: "id1", deviceGeneration: 0 };
+    const token = await issueDeviceToken(sign, acct, "a@b.com", nonce, t0);
     expect(token).not.toBeNull();
-    expect(await verifyDeviceToken(sign, token, "a@b.com", t0 + 1)).toBe(true);
-    expect(await verifyDeviceToken(sign, token, "c@d.com", t0 + 1)).toBe(false); // other account
-    expect(await verifyDeviceToken(sign, token, "a@b.com", t0 + DEVICE_TOKEN_TTL_MS)).toBe(false); // expired
-    expect(await verifyDeviceToken(otherSign, token, "a@b.com", t0 + 1)).toBe(false); // other secret
+    expect(await verifyDeviceToken(sign, token, "a@b.com", acct, t0 + 1)).toBe(true);
+    expect(await verifyDeviceToken(sign, token, "a@b.com", { id: "id1" }, t0 + 1)).toBe(true); // missing = 0
+    expect(await verifyDeviceToken(sign, token, "c@d.com", acct, t0 + 1)).toBe(false); // other e-mail
+    expect(await verifyDeviceToken(sign, token, "a@b.com", { id: "id1", deviceGeneration: 1 }, t0 + 1)).toBe(false); // revoked
+    expect(await verifyDeviceToken(sign, token, "a@b.com", { id: "id9", deviceGeneration: 0 }, t0 + 1)).toBe(false); // account re-created
+    expect(await verifyDeviceToken(sign, token, "a@b.com", null, t0 + 1)).toBe(false); // account deleted
+    expect(await verifyDeviceToken(sign, token, "a@b.com", acct, t0 + DEVICE_TOKEN_TTL_MS)).toBe(false); // expired
+    expect(await verifyDeviceToken(otherSign, token, "a@b.com", acct, t0 + 1)).toBe(false); // other secret
     const [id, n, exp, mac] = (token as string).split(".");
     const flipped = (mac[0] === "0" ? "1" : "0") + mac.slice(1);
-    expect(await verifyDeviceToken(sign, [id, n, exp, flipped].join("."), "a@b.com", t0 + 1)).toBe(false);
-    expect(await verifyDeviceToken(sign, [id, n, String(Number(exp) + 1), mac].join("."), "a@b.com", t0 + 1)).toBe(false);
-    expect(await verifyDeviceToken(sign, "my-laptop-0123456789", "a@b.com", t0 + 1)).toBe(false);
-    expect(await verifyDeviceToken(sign, undefined, "a@b.com", t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, [id, n, exp, flipped].join("."), "a@b.com", acct, t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, [id, n, String(Number(exp) + 1), mac].join("."), "a@b.com", acct, t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, "my-laptop-0123456789", "a@b.com", acct, t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, undefined, "a@b.com", acct, t0 + 1)).toBe(false);
+  });
+
+  it("sign out everywhere invalidates device tokens", async () => {
+    const { call } = setup({ signDevice: sign, verifyChallenge: async () => false });
+    const ownerToken = await deviceTokenFor(call);
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    const res = await ownerLogin(call, "203.0.113.9", { deviceToken: ownerToken });
+    expect(res.status).toBe(200);
+    const fresh = (res.body as { deviceToken: string }).deviceToken;
+    const auth = { authorization: `Bearer ${(res.body as { token: string }).token}` };
+    expect((await call({ method: "POST", path: "/auth/logout-all", headers: auth })).status).toBe(204);
+    for (const deviceToken of [ownerToken, fresh]) {
+      const r = await ownerLogin(call, "203.0.113.9", { deviceToken });
+      expect(r.status).toBe(429);
+      expect(r.body).toMatchObject({ challenge: "required" });
+    }
+  });
+
+  it("a password change invalidates device tokens and sessions", async () => {
+    const hasher = fakeHasher();
+    const { call, db } = setup({ hasher, signDevice: sign, verifyChallenge: async () => false });
+    const ownerToken = await deviceTokenFor(call);
+    const session = await ownerLogin(call, "198.18.0.1", { deviceToken: ownerToken });
+    const auth = { authorization: `Bearer ${(session.body as { token: string }).token}` };
+    const account = await db.getAccountByEmail("a@b.com");
+    expect(await setAccountPassword(db, hasher, account?.id ?? "", "short")).toBeNull();
+    const revokedIds = await setAccountPassword(db, hasher, account?.id ?? "", "brand-new-secret");
+    expect(revokedIds?.length).toBe(2);
+    expect((await call({ method: "GET", path: "/save", headers: auth })).status).toBe(401);
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    const r = await call({
+      method: "POST",
+      path: "/auth/login",
+      ip: "198.18.0.1",
+      body: JSON.stringify({ email: "a@b.com", password: "brand-new-secret", deviceToken: ownerToken }),
+    });
+    expect(r.status).toBe(429);
+    expect(r.body).toMatchObject({ challenge: "required" });
+  });
+
+  it("a device token of a deleted account does not fit a new account with the same e-mail", async () => {
+    const { call, db } = setup({ signDevice: sign, verifyChallenge: async () => false });
+    const ownerToken = await deviceTokenFor(call);
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    // Deleted and registered again: same e-mail, new account id (generation starts at 0 again).
+    const old = await db.getAccountByEmail("a@b.com");
+    db.getAccountByEmail = async () => (old ? { ...old, id: "re-created-id", deviceGeneration: 0 } : null);
+    const r = await ownerLogin(call, "203.0.113.9", { deviceToken: ownerToken });
+    expect(r.status).toBe(429);
+    expect(r.body).toMatchObject({ challenge: "required" });
   });
 
   it("unknown devices: every failure counts, also while throttled; checks are serialised with a growing pause", async () => {
@@ -257,7 +313,7 @@ describe("httpApi: authentication", () => {
     for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
     const [id, n, exp, mac] = ownerToken.split(".");
     const forged = [id, n, exp, (mac[0] === "a" ? "b" : "a") + mac.slice(1)].join(".");
-    const selfMade = await issueDeviceToken(otherSign, id, "a@b.com", n, 1_000_000);
+    const selfMade = await issueDeviceToken(otherSign, { id }, "a@b.com", n, 1_000_000);
     for (const deviceToken of [bobToken, forged, selfMade as string, "my-own-device-id-123456"]) {
       expect((await ownerLogin(call, "203.0.113.9", { deviceToken })).status).toBe(429);
     }

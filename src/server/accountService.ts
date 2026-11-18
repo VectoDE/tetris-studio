@@ -115,6 +115,23 @@ export async function login(db: Database, hasher: Hasher, email: unknown, passwo
   return { ok: true, accountId: account.id };
 }
 
+/**
+ * Set a new password (for a password change or reset flow). Raises the
+ * device-token generation and revokes every session, so neither old sessions
+ * nor old device tokens survive. Returns the revoked session ids, or null if
+ * the password is invalid.
+ */
+export async function setAccountPassword(
+  db: Database,
+  hasher: Hasher,
+  accountId: string,
+  password: unknown,
+): Promise<string[] | null> {
+  if (!validPassword(password)) return null;
+  await db.setPassword(accountId, await hasher.hash(password));
+  return db.deleteSessionsForAccount(accountId);
+}
+
 const dummyHashes = new WeakMap<Hasher, Promise<string>>();
 
 /** One cached hash per hasher, computed lazily with the hasher's current parameters. */

@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS accounts (
   email        VARCHAR(255) NOT NULL,
   username     VARCHAR(32)  NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
+  -- Raised by "sign out everywhere" and password changes; device tokens of
+  -- the login limits carry it (src/server/loginGuard.ts).
+  device_generation INT UNSIGNED NOT NULL DEFAULT 0,
   created_at   BIGINT       NOT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_accounts_email (email),
