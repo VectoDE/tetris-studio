@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 import type { Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+import { connectSrcFromEnv } from "./scripts/gateway-origin.mjs";
 
 /**
  * Content-Security-Policy for the production build (no 'unsafe-inline' /
@@ -14,8 +15,9 @@ const CSP = [
   "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self' data:",
-  // ipc: is the Tauri desktop bridge; harmless in browsers.
-  "connect-src 'self' ipc: http://ipc.localhost",
+  // ipc: is the Tauri desktop bridge; harmless in browsers. The multiplayer
+  // gateway (wss://) comes from GATEWAY_URL at build time.
+  `connect-src ${connectSrcFromEnv()}`,
   "worker-src 'self'",
   "manifest-src 'self'",
   "object-src 'none'",

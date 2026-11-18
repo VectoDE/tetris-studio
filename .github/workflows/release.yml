@@ -55,7 +55,10 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
-      - run: npm run build
+      - name: Build (CSP connect-src includes the gateway from vars.GATEWAY_URL)
+        env:
+          GATEWAY_URL: ${{ vars.GATEWAY_URL }}
+        run: npm run build
       - name: Package web build
         run: |
           set -euo pipefail
@@ -136,10 +139,16 @@ jobs:
       - name: Build launcher
         env:
           TAURI_ARGS: ${{ matrix.args }}
+          # wss:// endpoint of the multiplayer gateway; added to the CSP
+          # connect-src of both the bundled web app and the Tauri window.
+          GATEWAY_URL: ${{ vars.GATEWAY_URL }}
         shell: bash
         run: |
+          set -euo pipefail
           read -ra extra <<< "$TAURI_ARGS"
-          npx tauri build "${extra[@]}"
+          csp_patch="$RUNNER_TEMP/tauri.gateway.json"
+          node scripts/gateway-origin.mjs --tauri > "$csp_patch"
+          npx tauri build --config "$csp_patch" "${extra[@]}"
       - name: Upload launcher artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

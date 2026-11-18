@@ -9,6 +9,16 @@ The actual store uploads are the only parts that are gated on the owner. The
 code, packaging configs, achievement mappings and CI jobs are complete and run
 on a single switch.
 
+## Multiplayer gateway endpoint (CSP)
+
+Set the repository variable `GATEWAY_URL` to the public `wss://` address of the
+multiplayer gateway (for example `wss://play.example.com`). The release build
+adds its origin to the Content-Security-Policy `connect-src` of the web bundle
+(`vite.config.ts`) and of the Tauri window (`scripts/gateway-origin.mjs --tauri`
+is passed to `tauri build --config`). Without it, both builds only allow
+`'self'`, so the clients cannot open a multiplayer connection. Only `wss://` is
+accepted (`ws://` for localhost during development).
+
 ## Achievements (single source of truth)
 
 Internal achievement codes are defined in `src/progression/achievements.ts`.
