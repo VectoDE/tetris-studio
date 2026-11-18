@@ -28,9 +28,13 @@ export const LOGIN_LIMITS = {
   maxQueuedPerAccount: 8,
   /** Known-device failures per hour before 429 (separate, higher budget). */
   knownCapPerHour: 50,
-  /** Accounts tracked at most (oldest dropped first). */
+  /** Accounts tracked at most (least recently used dropped first). */
   maxAccounts: 50_000,
+  /** Failure timestamps kept per account and class (bounds memory with a challenge, where there is no hourly cap). */
+  maxEntriesPerAccount: 1000,
 } as const;
+
+export type LoginLimits = { readonly [K in keyof typeof LOGIN_LIMITS]: number };
 
 /** Lifetime of a device token. */
 export const DEVICE_TOKEN_TTL_MS = 90 * 24 * 60 * 60_000;
@@ -67,12 +71,17 @@ export class AccountLoginGuard {
   constructor(
     private readonly now: () => number,
     private readonly sleep: (ms: number) => Promise<void>,
-    private readonly limits: typeof LOGIN_LIMITS = LOGIN_LIMITS,
+    private readonly limits: LoginLimits = LOGIN_LIMITS,
   ) {}
 
   private get(key: string): AccountState {
     let s = this.state.get(key);
-    if (!s) {
+    if (s) {
+      // LRU: an account under attack stays tracked even if many other
+      // e-mails are sprayed to push it out.
+      this.state.delete(key);
+      this.state.set(key, s);
+    } else {
       s = { unknown: [], known: [], tail: Promise.resolve(), queued: 0, nextCheckAt: 0 };
       this.state.set(key, s);
       while (this.state.size > this.limits.maxAccounts) {
@@ -116,7 +125,9 @@ export class AccountLoginGuard {
   reserve(key: string, kind: DeviceClass): Reservation {
     const s = this.get(key);
     const at = this.now();
-    (kind === "known" ? s.known : s.unknown).push(at);
+    const list = kind === "known" ? s.known : s.unknown;
+    list.push(at);
+    if (list.length > this.limits.maxEntriesPerAccount) list.shift();
     return { key, kind, at };
   }
 

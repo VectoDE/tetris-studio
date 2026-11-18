@@ -1,3 +1,4 @@
+import { AccountLoginGuard, LOGIN_LIMITS } from "./loginGuard";
 import { describe, expect, it } from "vitest";
 import { ConcurrencyGate, OverloadedError } from "./concurrency";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "./clientAddress";
@@ -270,5 +271,26 @@ describe("deriveForVerify (B6 load shedding)", () => {
     await expect(deriveForVerify(gate, derive, { N: 2 ** 14, r: 8, p: 1 }, current)).rejects.toBeInstanceOf(OverloadedError);
     release();
     await busy;
+  });
+});
+
+describe("AccountLoginGuard bookkeeping", () => {
+  it("keeps an account under attack tracked while other e-mails are sprayed (LRU)", () => {
+    let t = 0;
+    const g = new AccountLoginGuard(() => t, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 3 });
+    for (let i = 0; i < LOGIN_LIMITS.threshold; i++) g.reserve("victim", "unknown");
+    expect(g.throttled("victim")).toBe(true);
+    for (let i = 0; i < 10; i++) {
+      g.reserve(`spray${i}`, "unknown");
+      t += 1;
+      expect(g.throttled("victim")).toBe(true); // touched, so never the oldest
+    }
+  });
+
+  it("bounds the stored failures per account", () => {
+    const g = new AccountLoginGuard(() => 0, async () => undefined, { ...LOGIN_LIMITS, maxEntriesPerAccount: 5 });
+    for (let i = 0; i < 50; i++) g.reserve("a", "unknown");
+    expect(g.capWaitMs("a", "unknown", true)).toBe(0); // only 5 kept, below the cap of 100
+    expect(g.throttled("a")).toBe(false);
   });
 });
