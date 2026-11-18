@@ -82,8 +82,9 @@ export class MysqlDatabase implements Database {
     };
   }
 
-  async deleteSession(tokenHash: string): Promise<void> {
-    await this.pool.execute("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
+  async deleteSession(tokenHash: string): Promise<number> {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
+    return res.affectedRows;
   }
 
   private async deleteSessionHashes(hashes: string[]): Promise<void> {

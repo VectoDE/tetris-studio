@@ -104,10 +104,12 @@ export function bodyLimitFor(method: string, path: string): number {
 /** Rate-limit rules: [limit, window ms]. Per-IP keys group IPv6 by /64. */
 const RULES = {
   loginPerIp: [20, 60_000],
+  logoutPerIp: [30, 60_000],
   registerPerIp: [5, 60 * 60_000],
   replayPerAccount: [30, 60_000],
   savePerAccount: [60, 60_000],
   telemetryPerIp: [120, 60_000],
+  /** Public reads, and every authenticated route before its session lookup. */
   readPerIp: [300, 60_000],
 } as const;
 
@@ -262,12 +264,16 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     }
 
     if (method === "POST" && path === "/auth/logout") {
+      const rl = limited("logoutPerIp", ip);
+      if (rl) return rl;
       const sessionId = await revokeSession(deps.db, deps.tokens, bearerToken(req.headers["authorization"]));
       if (sessionId) revoked({ sessionIds: [sessionId] });
       return { status: 204 };
     }
 
     if (method === "POST" && path === "/auth/logout-all") {
+      const rl = limited("readPerIp", ip);
+      if (rl) return rl;
       const accountId = await sessionAccount(req);
       if (!accountId) return unauthorized();
       const sessionIds = await revokeAllSessions(deps.db, accountId);
@@ -276,6 +282,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     }
 
     if (method === "GET" && (path === "/save" || path === "/save/me")) {
+      const ipRl = limited("readPerIp", ip);
+      if (ipRl) return ipRl;
       const accountId = await sessionAccount(req);
       if (!accountId) return unauthorized();
       const rl = limited("savePerAccount", accountId);
@@ -285,6 +293,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     }
 
     if (method === "POST" && (path === "/save" || path === "/save/me")) {
+      const ipRl = limited("readPerIp", ip);
+      if (ipRl) return ipRl;
       const accountId = await sessionAccount(req);
       if (!accountId) return unauthorized();
       const rl = limited("savePerAccount", accountId);
@@ -294,6 +304,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     }
 
     if (method === "POST" && path === "/replay") {
+      const ipRl = limited("readPerIp", ip);
+      if (ipRl) return ipRl;
       const accountId = await sessionAccount(req);
       if (!accountId) return unauthorized();
       const rl = limited("replayPerAccount", accountId);

@@ -385,6 +385,46 @@ describe("httpApi: authentication", () => {
     expect(revocations).toEqual([{ sessionIds: [await testTokens.hashToken(a.auth.authorization.slice(7))] }]);
   });
 
+  it("logout is rate-limited per IP and only reports sessions that existed (R3-L1)", async () => {
+    const { call, revocations } = setup();
+    const unknown = { authorization: "Bearer " + "ab".repeat(32) };
+    expect((await call({ method: "POST", path: "/auth/logout", headers: unknown })).status).toBe(204);
+    expect(revocations).toEqual([]);
+    const a = await registerAndLogin(call, "a@b.com", "alice");
+    expect((await call({ method: "POST", path: "/auth/logout", headers: a.auth })).status).toBe(204);
+    expect((await call({ method: "POST", path: "/auth/logout", headers: a.auth })).status).toBe(204);
+    expect(revocations).toHaveLength(1); // the second logout found nothing to revoke
+    const statuses: number[] = [];
+    for (let i = 0; i < 30; i++) statuses.push((await call({ method: "POST", path: "/auth/logout", headers: unknown })).status);
+    expect(statuses.filter((x) => x === 429).length).toBeGreaterThan(0);
+    expect(statuses.at(-1)).toBe(429);
+    // Another network is not affected.
+    expect((await call({ method: "POST", path: "/auth/logout", ip: "5.6.7.8", headers: unknown })).status).toBe(204);
+  });
+
+  it("authenticated routes are rate-limited per IP before the session lookup (R3-I1)", async () => {
+    const { call, db } = setup();
+    let lookups = 0;
+    const getSession = db.getSession.bind(db);
+    db.getSession = async (h) => {
+      lookups++;
+      return getSession(h);
+    };
+    const bogus = { authorization: "Bearer " + "cd".repeat(32) };
+    for (let i = 0; i < 300; i++) expect((await call({ method: "GET", path: "/save", headers: bogus })).status).toBe(401);
+    expect(lookups).toBe(300);
+    for (const r of [
+      { method: "GET", path: "/save" },
+      { method: "POST", path: "/save", body: "{}" },
+      { method: "POST", path: "/replay", body: "{}" },
+      { method: "POST", path: "/auth/logout-all" },
+    ]) {
+      expect((await call({ ...r, headers: bogus })).status).toBe(429);
+    }
+    expect(lookups).toBe(300); // no session lookup once the IP is limited
+    expect((await call({ method: "GET", path: "/save", ip: "5.6.7.8", headers: bogus })).status).toBe(401);
+  });
+
   it("logout-all signs the account out everywhere (B5)", async () => {
     const { call, revocations } = setup();
     const a = await registerAndLogin(call, "a@b.com", "alice");

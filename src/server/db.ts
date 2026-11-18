@@ -99,7 +99,8 @@ export interface Database {
 
   createSession(s: SessionRecord): Promise<void>;
   getSession(tokenHash: string): Promise<SessionRecord | null>;
-  deleteSession(tokenHash: string): Promise<void>;
+  /** Delete one session; returns the number of rows removed (0 or 1). */
+  deleteSession(tokenHash: string): Promise<number>;
   /** Revoke every session of an account; returns the removed token hashes. */
   deleteSessionsForAccount(accountId: string): Promise<string[]>;
   /** Keep only the `keep` newest sessions of an account; returns the removed token hashes. */
@@ -196,8 +197,8 @@ export class InMemoryDatabase implements Database {
     return this.sessions.get(tokenHash) ?? null;
   }
 
-  async deleteSession(tokenHash: string): Promise<void> {
-    this.sessions.delete(tokenHash);
+  async deleteSession(tokenHash: string): Promise<number> {
+    return this.sessions.delete(tokenHash) ? 1 : 0;
   }
 
   async deleteSessionsForAccount(accountId: string): Promise<string[]> {

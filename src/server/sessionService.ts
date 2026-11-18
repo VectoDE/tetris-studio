@@ -80,12 +80,14 @@ export async function authenticate(
   return (await authenticateSession(db, tokens, token, now))?.accountId ?? null;
 }
 
-/** Revoke a session (logout). Unknown tokens are ignored. Returns the revoked session id. */
+/**
+ * Revoke a session (logout). Returns the revoked session id, or null when no
+ * session existed for the token (nothing to report to the runtime).
+ */
 export async function revokeSession(db: Database, tokens: TokenCrypto, token: unknown): Promise<string | null> {
   if (typeof token !== "string" || !TOKEN_RE.test(token)) return null;
   const tokenHash = await tokens.hashToken(token);
-  await db.deleteSession(tokenHash);
-  return tokenHash;
+  return (await db.deleteSession(tokenHash)) >= 1 ? tokenHash : null;
 }
 
 /** Revoke every session of an account ("sign out everywhere"). Returns the revoked session ids. */
