@@ -4,56 +4,112 @@ import type { Database } from "./db";
 export interface Hasher {
   hash(password: string): Promise<string>;
   verify(password: string, hash: string): Promise<boolean>;
+  /** True if `hash` uses outdated parameters and should be re-hashed after a good login. */
+  needsRehash?(hash: string): boolean;
 }
 
 export interface RegisterInput {
   id: string;
-  email: string;
-  username: string;
-  password: string;
+  email: unknown;
+  username: unknown;
+  password: unknown;
 }
 
+/**
+ * Registration never reveals whether an e-mail is already registered: a known
+ * e-mail gets the same `{ ok: true }` as a new one (the legitimate owner simply
+ * logs in). Usernames are public display names, so a clash may be reported.
+ */
 export type RegisterResult =
-  | { ok: true; accountId: string }
-  | { ok: false; reason: "invalid" | "email_taken" };
+  | { ok: true }
+  | { ok: false; reason: "invalid" | "username_taken" };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const USERNAME_RE = /^[\p{L}\p{N}_.-]{3,32}$/u;
+export const MIN_PASSWORD_LENGTH = 8;
+/** Upper bound keeps a single hash computation cheap and bounded. */
+export const MAX_PASSWORD_LENGTH = 256;
+const MAX_EMAIL_LENGTH = 254;
+
+/** Canonical form used for storage and lookup (case-insensitive, NFKC). */
+export function normalizeEmail(email: string): string {
+  return email.normalize("NFKC").trim().toLowerCase();
+}
+
+function validPassword(p: unknown): p is string {
+  return typeof p === "string" && p.length >= MIN_PASSWORD_LENGTH && p.length <= MAX_PASSWORD_LENGTH;
+}
 
 /** Register a new account with a hashed password and a default profile. */
 export async function registerAccount(db: Database, hasher: Hasher, input: RegisterInput): Promise<RegisterResult> {
-  if (!EMAIL_RE.test(input.email) || input.username.trim().length < 3 || input.password.length < 8) {
+  if (typeof input.email !== "string" || typeof input.username !== "string" || !validPassword(input.password)) {
     return { ok: false, reason: "invalid" };
   }
-  if (await db.getAccountByEmail(input.email)) {
-    return { ok: false, reason: "email_taken" };
+  const email = normalizeEmail(input.email);
+  const username = input.username.normalize("NFKC").trim();
+  if (email.length > MAX_EMAIL_LENGTH || !EMAIL_RE.test(email) || !USERNAME_RE.test(username)) {
+    return { ok: false, reason: "invalid" };
   }
+  // Hash before the lookup so both branches cost the same time.
   const passwordHash = await hasher.hash(input.password);
-  await db.createAccount({
-    id: input.id,
-    email: input.email,
-    username: input.username,
-    passwordHash,
-    createdAt: Date.now(),
-  });
+  if (await db.getAccountByEmail(email)) {
+    return { ok: true };
+  }
+  try {
+    await db.createAccount({ id: input.id, email, username, passwordHash, createdAt: Date.now() });
+  } catch {
+    // The e-mail was checked above, so a unique-key clash here is the username
+    // (or a concurrent registration of the same e-mail, which stays silent).
+    if (await db.getAccountByEmail(email)) return { ok: true };
+    return { ok: false, reason: "username_taken" };
+  }
   await db.upsertProfile({
     accountId: input.id,
-    displayName: input.username,
+    displayName: username,
     country: null,
     avatar: null,
     level: 1,
     xp: 0,
   });
-  return { ok: true, accountId: input.id };
+  return { ok: true };
 }
 
-export type LoginResult =
-  | { ok: true; accountId: string }
-  | { ok: false; reason: "not_found" | "bad_password" };
+/** Login never says whether the e-mail or the password was wrong. */
+export type LoginResult = { ok: true; accountId: string } | { ok: false; reason: "invalid_credentials" };
 
-/** Verify credentials and return the account id on success. */
-export async function login(db: Database, hasher: Hasher, email: string, password: string): Promise<LoginResult> {
-  const account = await db.getAccountByEmail(email);
-  if (!account) return { ok: false, reason: "not_found" };
+/**
+ * Verify credentials and return the account id on success. For unknown
+ * e-mails a dummy hash is still verified so response time does not leak
+ * whether an account exists.
+ */
+export async function login(db: Database, hasher: Hasher, email: unknown, password: unknown): Promise<LoginResult> {
+  const fail: LoginResult = { ok: false, reason: "invalid_credentials" };
+  if (typeof email !== "string" || typeof password !== "string") return fail;
+  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return fail;
+  const normalized = normalizeEmail(email);
+  if (normalized.length > MAX_EMAIL_LENGTH) return fail;
+
+  const account = await db.getAccountByEmail(normalized);
+  if (!account) {
+    await hasher.verify(password, await dummyHash(hasher));
+    return fail;
+  }
   const ok = await hasher.verify(password, account.passwordHash);
-  return ok ? { ok: true, accountId: account.id } : { ok: false, reason: "bad_password" };
+  if (!ok) return fail;
+  if (hasher.needsRehash?.(account.passwordHash)) {
+    await db.updatePasswordHash(account.id, await hasher.hash(password));
+  }
+  return { ok: true, accountId: account.id };
+}
+
+const dummyHashes = new WeakMap<Hasher, Promise<string>>();
+
+/** One cached hash per hasher, computed lazily with the hasher's current parameters. */
+function dummyHash(hasher: Hasher): Promise<string> {
+  let h = dummyHashes.get(hasher);
+  if (!h) {
+    h = hasher.hash("dummy-password-for-timing-equalisation");
+    dummyHashes.set(hasher, h);
+  }
+  return h;
 }
