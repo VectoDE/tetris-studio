@@ -342,6 +342,26 @@ describe("httpApi: authentication", () => {
     expect(r.headers?.["retry-after"]).toBe("1");
   });
 
+  it("a 503 from the hashing pool gives the login bookings back (R3-L3)", async () => {
+    const hasher = fakeHasher();
+    const verify = hasher.verify.bind(hasher);
+    let overloaded = true;
+    hasher.verify = async (pw, stored) => {
+      if (overloaded) throw new OverloadedError("password hashing");
+      return verify(pw, stored);
+    };
+    const { call } = setup({ hasher, verifyChallenge: async () => false });
+    await call({ method: "POST", path: "/auth/register", body: JSON.stringify({ email: "a@b.com", username: "alice", password: "supersecret" }) });
+    // Same client network, more attempts than the free backoff and the account threshold.
+    for (let i = 0; i < LOGIN_LIMITS.threshold + 2; i++) {
+      expect((await ownerLogin(call, "198.18.0.1")).status).toBe(503);
+    }
+    overloaded = false;
+    // Neither the per-network backoff nor the account throttle counted the 503s.
+    expect((await ownerLogin(call, "198.18.0.1")).status).toBe(200);
+    expect((await ownerLogin(call, "203.0.113.9")).status).toBe(200);
+  });
+
   it("rate-limits registrations per IP", async () => {
     const { call } = setup();
     const statuses: number[] = [];

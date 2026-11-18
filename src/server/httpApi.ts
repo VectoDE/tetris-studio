@@ -237,10 +237,12 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         // an exponential pause. Known devices are never queued behind attackers.
         out = kind === "unknown" && throttled && !deps.verifyChallenge ? await accountGuard.serialize(emailKey, check) : await check();
       } catch (e) {
-        if (e instanceof LoginQueueFullError || e instanceof LoginGuardFullError) {
-          // No password check happened: give both bookings back.
+        // No password check happened (queue full, or the hashing pool shed the
+        // load): give both bookings back so they do not count as failures.
+        if (e instanceof LoginQueueFullError || e instanceof LoginGuardFullError || e instanceof OverloadedError) {
           accountGuard.release(reservation);
           loginBackoff.unfail(backoffKey);
+          if (e instanceof OverloadedError) return busy();
           return tooMany(1000);
         }
         throw e;
