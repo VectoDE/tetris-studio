@@ -18,6 +18,19 @@ export interface MatchResult {
   winnerId: string | null;
   /** Account ids of all participants. */
   playerIds: string[];
+  /** Inputs the server applied per player, canonical `frame:action,...` form. */
+  inputLogs: Record<string, string>;
+  /** Number of applied inputs per player (minimum-activity rule for ranked). */
+  inputCounts: Record<string, number>;
+}
+
+/** What a session token resolves to. A bare string is treated as the account id. */
+export interface AuthIdentity {
+  accountId: string;
+  /** Opaque session id (the token hash), used to drop sockets on logout. */
+  sessionId?: string;
+  /** Session expiry (epoch ms); the socket is closed once it passes. */
+  expiresAt?: number;
 }
 
 export interface Socket {
@@ -30,6 +43,8 @@ interface Conn {
   socket: Socket;
   /** Account id once the hello handshake authenticated the session token. */
   accountId: string | null;
+  sessionId: string | null;
+  expiresAt: number;
   authPending: boolean;
   rating: number;
   matchId: string | null;
@@ -43,8 +58,8 @@ interface RoomMeta {
 }
 
 export interface GatewayOptions {
-  /** Resolve a session token to an account id (null = reject). Required. */
-  authenticate: (token: string) => Promise<string | null>;
+  /** Resolve a session token to an account (null = reject). Required. */
+  authenticate: (token: string) => Promise<string | AuthIdentity | null>;
   /** Current rating for matchmaking; defaults to 1000. */
   loadRating?: (accountId: string) => Promise<number>;
   now?: () => number;
@@ -52,6 +67,11 @@ export interface GatewayOptions {
   onResult?: (r: MatchResult) => void;
   /** Countdown between match found and the first frame. */
   countdownMs?: number;
+  /**
+   * Ranked matchmaking will not pair the same two accounts more than `max`
+   * times within `windowMs` (alt-account ELO farming). Default 3 per hour.
+   */
+  rankedRematchLimit?: { max: number; windowMs: number };
 }
 
 let seedCounter = 1;
@@ -72,7 +92,10 @@ export class Gateway {
   private now: () => number;
   private makeSeed: () => number;
   private onResult: ((r: MatchResult) => void) | null;
-  private authenticate: (token: string) => Promise<string | null>;
+  private authenticate: (token: string) => Promise<string | AuthIdentity | null>;
+  private rematchLimit: { max: number; windowMs: number };
+  /** Start times of recent ranked pairings, keyed by the sorted account pair. */
+  private rankedPairs = new Map<string, number[]>();
   private loadRating: (accountId: string) => Promise<number>;
   private countdownMs: number;
 
@@ -83,10 +106,68 @@ export class Gateway {
     this.makeSeed = opts.makeSeed ?? (() => (seedCounter++ * 2654435761) >>> 0);
     this.onResult = opts.onResult ?? null;
     this.countdownMs = opts.countdownMs ?? 3000;
+    this.rematchLimit = opts.rankedRematchLimit ?? { max: 3, windowMs: 60 * 60_000 };
   }
 
   connect(socket: Socket): void {
-    this.conns.set(socket.id, { socket, accountId: null, authPending: false, rating: 1000, matchId: null });
+    this.conns.set(socket.id, {
+      socket,
+      accountId: null,
+      sessionId: null,
+      expiresAt: Infinity,
+      authPending: false,
+      rating: 1000,
+      matchId: null,
+    });
+  }
+
+  /** Close every socket that authenticated with one of these sessions (logout). */
+  revokeSessions(sessionIds: Iterable<string>): number {
+    const ids = new Set(sessionIds);
+    let n = 0;
+    for (const conn of [...this.conns.values()]) {
+      if (conn.sessionId && ids.has(conn.sessionId)) {
+        conn.sessionId = null;
+        this.reject(conn, "session_revoked", "the session was signed out");
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /** Close every socket of an account ("sign out everywhere"). */
+  revokeAccount(accountId: string): number {
+    let n = 0;
+    for (const conn of [...this.conns.values()]) {
+      if (conn.accountId === accountId) {
+        this.reject(conn, "session_revoked", "the session was signed out");
+        n++;
+      }
+    }
+    return n;
+  }
+
+  private pairKey(a: string, b: string): string {
+    return a < b ? `${a} ${b}` : `${b} ${a}`;
+  }
+
+  /** Ranked only: false once this pair met `max` times within the window. */
+  private canPairRanked(a: string, b: string): boolean {
+    const since = this.now() - this.rematchLimit.windowMs;
+    const recent = (this.rankedPairs.get(this.pairKey(a, b)) ?? []).filter((t) => t > since);
+    return recent.length < this.rematchLimit.max;
+  }
+
+  private notePairing(a: string, b: string): void {
+    const key = this.pairKey(a, b);
+    const since = this.now() - this.rematchLimit.windowMs;
+    const recent = (this.rankedPairs.get(key) ?? []).filter((t) => t > since);
+    recent.push(this.now());
+    this.rankedPairs.set(key, recent);
+    // Keep the map bounded: drop pairs whose entries all fell out of the window.
+    if (this.rankedPairs.size > 10_000) {
+      for (const [k, ts] of this.rankedPairs) if (!ts.some((t) => t > since)) this.rankedPairs.delete(k);
+    }
   }
 
   /** True once the socket has completed the authenticated hello handshake. */
@@ -126,12 +207,14 @@ export class Gateway {
       return;
     }
     conn.authPending = true;
-    let accountId: string | null = null;
+    let identity: AuthIdentity | null = null;
     try {
-      accountId = await this.authenticate(token);
+      const out = await this.authenticate(token);
+      identity = typeof out === "string" ? { accountId: out } : out;
     } catch {
-      accountId = null;
+      identity = null;
     }
+    const accountId = identity?.accountId ?? null;
     conn.authPending = false;
     // The socket may have gone away while we were waiting.
     if (this.conns.get(socketId) !== conn) return;
@@ -144,6 +227,8 @@ export class Gateway {
       return;
     }
     conn.accountId = accountId;
+    conn.sessionId = identity?.sessionId ?? null;
+    conn.expiresAt = identity?.expiresAt ?? Infinity;
     this.socketByAccount.set(accountId, socketId);
     try {
       conn.rating = await this.loadRating(accountId);
@@ -183,6 +268,7 @@ export class Gateway {
         const pair = this.matchmaker.add(
           { id: accountId, kind: msg.kind, rating: conn.rating, enqueuedAt: this.now(), roomCode: msg.roomCode },
           this.now(),
+          msg.kind === "ranked" ? (a, b) => this.canPairRanked(a, b) : undefined,
         );
         if (!pair) {
           conn.socket.send({ t: "queued", kind: msg.kind });
@@ -233,6 +319,13 @@ export class Gateway {
    * a match cannot be frozen by simply not sending inputs.
    */
   tick(): void {
+    const t = this.now();
+    for (const conn of [...this.conns.values()]) {
+      if (conn.accountId && conn.expiresAt <= t) {
+        conn.expiresAt = Infinity; // reject once; the runtime calls disconnect() on close
+        this.reject(conn, "session_expired", "the session has expired");
+      }
+    }
     for (const [matchId, meta] of [...this.matches]) {
       const sent = meta.room.catchUp(this.serverFrame(meta));
       this.relay(sent);
@@ -253,6 +346,7 @@ export class Gateway {
     const seed = this.makeSeed();
     const matchId = `m_${seed.toString(36)}_${this.now().toString(36)}`;
     const room = new MatchRoom({ seed, playerIds: [aId, bId] });
+    if (kind === "ranked") this.notePairing(aId, bId);
     room.start();
     const startsAt = this.now() + this.countdownMs;
     this.matches.set(matchId, { room, kind, seed, startsAt });
@@ -286,6 +380,12 @@ export class Gateway {
       if (conn && conn.matchId === matchId) conn.matchId = null;
     }
     this.matches.delete(matchId);
+    const inputLogs: Record<string, string> = {};
+    const inputCounts: Record<string, number> = {};
+    for (const [id, p] of room.players) {
+      inputLogs[id] = p.inputLog.join(",");
+      inputCounts[id] = p.inputCount;
+    }
     this.onResult?.({
       matchId,
       kind: meta.kind,
@@ -294,6 +394,8 @@ export class Gateway {
       endedAt: this.now(),
       winnerId: room.winnerId,
       playerIds,
+      inputLogs,
+      inputCounts,
     });
   }
 

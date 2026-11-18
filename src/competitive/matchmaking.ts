@@ -37,8 +37,12 @@ export class Matchmaker {
     this.waiting = this.waiting.filter((t) => t.id !== id);
   }
 
-  add(ticket: Ticket, now: number = ticket.enqueuedAt): Pairing | null {
-    const match = this.findPartner(ticket, now);
+  /**
+   * `canPair` lets the caller veto specific pairs (e.g. the same two accounts
+   * meeting too often in ranked); vetoed candidates stay in the queue.
+   */
+  add(ticket: Ticket, now: number = ticket.enqueuedAt, canPair?: (a: string, b: string) => boolean): Pairing | null {
+    const match = this.findPartner(ticket, now, canPair);
     if (match) {
       this.remove(match.id);
       return { a: match, b: ticket };
@@ -47,8 +51,10 @@ export class Matchmaker {
     return null;
   }
 
-  private findPartner(ticket: Ticket, now: number): Ticket | null {
-    const candidates = this.waiting.filter((t) => t.kind === ticket.kind);
+  private findPartner(ticket: Ticket, now: number, canPair?: (a: string, b: string) => boolean): Ticket | null {
+    const candidates = this.waiting.filter(
+      (t) => t.kind === ticket.kind && t.id !== ticket.id && (!canPair || canPair(t.id, ticket.id)),
+    );
 
     if (ticket.kind === "custom") {
       return candidates.find((t) => t.roomCode && t.roomCode === ticket.roomCode) ?? null;
