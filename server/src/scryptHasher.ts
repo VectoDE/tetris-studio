@@ -1,5 +1,7 @@
 import { randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import type { Hasher } from "../../src/server/accountService";
+import { ConcurrencyGate } from "../../src/server/concurrency";
+import { scryptPadding } from "../../src/server/passwordCost";
 
 const KEYLEN = 64;
 
@@ -12,24 +14,15 @@ export const SCRYPT_PARAMS = { N: 2 ** 15, r: 8, p: 3 } as const;
 /** Must exceed 128 * N * r of the largest accepted parameters (N=2^16, r=8 = 64 MiB). */
 const MAXMEM = 128 * 1024 * 1024;
 
-/** At most this many hashes run at once, so a login flood cannot exhaust memory. */
-const MAX_CONCURRENT = 4;
-let running = 0;
-const waiting: Array<() => void> = [];
-
-async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= MAX_CONCURRENT) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
-  try {
-    return await fn();
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
-}
+/**
+ * At most 4 hashes run at once (memory: 4 x 32 MiB) and at most 32 wait for a
+ * slot. Beyond that `OverloadedError` is thrown and the API answers 503, so a
+ * login flood cannot build an unbounded queue (memory, latency for everyone).
+ */
+export const HASH_GATE = new ConcurrencyGate(4, 32, "password hashing");
 
 function derive(password: string, salt: Buffer, keylen: number, opts: ScryptOptions): Promise<Buffer> {
-  return withSlot(
+  return HASH_GATE.run(
     () =>
       new Promise<Buffer>((resolve, reject) => {
         scrypt(password, salt, keylen, { ...opts, maxmem: MAXMEM }, (err, key) => (err ? reject(err) : resolve(key)));
@@ -65,6 +58,18 @@ function parse(stored: string): Parsed | null {
   return { N, r, p, salt: Buffer.from(parts[2], "hex"), hash: Buffer.from(parts[3], "hex") };
 }
 
+/**
+ * A hash with weaker (legacy) parameters verifies faster than the current
+ * ones, and the dummy hash for unknown e-mails always uses the current ones.
+ * To keep "known account with an old hash" indistinguishable by timing, the
+ * missing cost is spent on a throw-away derivation (see scryptPadding).
+ */
+async function padToCurrentCost(password: string, parsed: Parsed): Promise<void> {
+  const pad = scryptPadding(parsed, SCRYPT_PARAMS);
+  if (!pad) return;
+  await derive(password, randomBytes(16), parsed.hash.length, pad);
+}
+
 /** Production password hasher using scrypt with a per-password random salt. */
 export const scryptHasher: Hasher = {
   async hash(password: string): Promise<string> {
@@ -78,6 +83,7 @@ export const scryptHasher: Hasher = {
     const parsed = parse(stored);
     if (!parsed || parsed.salt.length < 16 || parsed.hash.length < 32 || parsed.hash.length > 128) return false;
     const derived = await derive(password, parsed.salt, parsed.hash.length, { N: parsed.N, r: parsed.r, p: parsed.p });
+    await padToCurrentCost(password, parsed);
     return derived.length === parsed.hash.length && timingSafeEqual(derived, parsed.hash);
   },
 
