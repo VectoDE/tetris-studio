@@ -1,5 +1,5 @@
 import { Game, type GameConfig } from "../engine/game";
-import { applyAction, FRAME_MS } from "../replay/replay";
+import { applyAction, FRAME_MS, MAX_REPLAY_INPUTS } from "../replay/replay";
 import type { InputAction } from "./protocol";
 import { Rng } from "../engine/rng";
 import { attackLines, type AttackEvent } from "./attack";
@@ -16,6 +16,10 @@ export interface MatchPlayer {
   attackReceived: number;
   /** Last simulated frame of this player's server-side game. */
   frame: number;
+  /** Inputs the server actually applied, as `frame:action` (see canonicalInputs). */
+  inputLog: string[];
+  /** Number of applied inputs (keeps counting past the log cap). */
+  inputCount: number;
 }
 
 /** How far a client may run ahead of the server clock (clock skew), in frames. */
@@ -67,6 +71,8 @@ export class MatchRoom {
         attackSent: 0,
         attackReceived: 0,
         frame: 0,
+        inputLog: [],
+        inputCount: 0,
       });
     }
   }
@@ -136,6 +142,10 @@ export class MatchRoom {
     this.advance(p, frame);
     if (p.alive && !this.finished) {
       applyAction(p.game, action);
+      p.inputCount++;
+      // Bounded like a client replay; past the cap the log no longer matches
+      // any acceptable replay, which is the intended outcome.
+      if (p.inputLog.length < MAX_REPLAY_INPUTS) p.inputLog.push(`${frame}:${action}`);
       this.settle(p);
     }
     return { ok: true, sent: this.drain() };

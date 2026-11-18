@@ -1,4 +1,5 @@
-import mysql, { type Pool, type RowDataPacket } from "mysql2/promise";
+import mysql, { type Pool, type ResultSetHeader, type RowDataPacket } from "mysql2/promise";
+import { DEFAULT_RATING } from "../../src/competitive/elo";
 import type {
   Account,
   Database,
@@ -85,6 +86,33 @@ export class MysqlDatabase implements Database {
     await this.pool.execute("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
   }
 
+  private async deleteSessionHashes(hashes: string[]): Promise<void> {
+    if (!hashes.length) return;
+    await this.pool.execute(`DELETE FROM sessions WHERE token_hash IN (${hashes.map(() => "?").join(", ")})`, hashes);
+  }
+
+  async deleteSessionsForAccount(accountId: string): Promise<string[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT token_hash FROM sessions WHERE account_id = ?", [accountId]);
+    const hashes = rows.map((r) => String(r.token_hash));
+    await this.pool.execute("DELETE FROM sessions WHERE account_id = ?", [accountId]);
+    return hashes;
+  }
+
+  async trimSessions(accountId: string, keep: number): Promise<string[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT token_hash FROM sessions WHERE account_id = ? ORDER BY created_at DESC, token_hash",
+      [accountId],
+    );
+    const removed = rows.slice(Math.max(0, keep)).map((r) => String(r.token_hash));
+    await this.deleteSessionHashes(removed);
+    return removed;
+  }
+
+  async purgeExpiredSessions(now: number): Promise<number> {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM sessions WHERE expires_at <= ?", [now]);
+    return res.affectedRows;
+  }
+
   async upsertProfile(p: Profile): Promise<void> {
     await this.pool.execute(
       `INSERT INTO profiles (account_id, display_name, country, avatar, level, xp)
@@ -117,13 +145,14 @@ export class MysqlDatabase implements Database {
     try {
       await conn.beginTransaction();
       await conn.execute(
-        "INSERT INTO matches (id, mode, seed, started_at, ended_at, winner_id) VALUES (?, ?, ?, ?, ?, ?)",
-        [m.id, m.mode, m.seed, m.startedAt, m.endedAt, m.winnerId],
+        "INSERT INTO matches (id, mode, seed, started_at, ended_at, winner_id, rated) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [m.id, m.mode, m.seed, m.startedAt, m.endedAt, m.winnerId, m.rated ? 1 : 0],
       );
       for (let i = 0; i < m.playerIds.length; i++) {
+        const id = m.playerIds[i];
         await conn.execute(
-          "INSERT INTO match_players (match_id, account_id, placement) VALUES (?, ?, ?)",
-          [m.id, m.playerIds[i], i + 1],
+          "INSERT INTO match_players (match_id, account_id, placement, input_digest) VALUES (?, ?, ?, ?)",
+          [m.id, id, i + 1, m.inputDigests?.[id] ?? null],
         );
       }
       await conn.commit();
@@ -139,10 +168,12 @@ export class MysqlDatabase implements Database {
     const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT * FROM matches WHERE id = ? LIMIT 1", [id]);
     if (!rows.length) return null;
     const [players] = await this.pool.execute<RowDataPacket[]>(
-      "SELECT account_id FROM match_players WHERE match_id = ? ORDER BY placement",
+      "SELECT account_id, input_digest FROM match_players WHERE match_id = ? ORDER BY placement",
       [id],
     );
     const r = rows[0];
+    const inputDigests: Record<string, string> = {};
+    for (const p of players) if (p.input_digest) inputDigests[p.account_id] = String(p.input_digest);
     return {
       id: r.id,
       mode: r.mode,
@@ -151,6 +182,8 @@ export class MysqlDatabase implements Database {
       endedAt: Number(r.ended_at),
       winnerId: r.winner_id,
       playerIds: players.map((p) => p.account_id),
+      rated: Boolean(r.rated),
+      inputDigests,
     };
   }
 
@@ -163,6 +196,16 @@ export class MysqlDatabase implements Database {
 
   async getReplay(id: string): Promise<ReplayRecord | null> {
     const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT * FROM replays WHERE id = ? LIMIT 1", [id]);
+    if (!rows.length) return null;
+    const r = rows[0];
+    return { id: r.id, matchId: r.match_id, accountId: r.account_id, seed: Number(r.seed), inputLog: r.input_log };
+  }
+
+  async getReplayFor(matchId: string, accountId: string): Promise<ReplayRecord | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT * FROM replays WHERE match_id = ? AND account_id = ? LIMIT 1",
+      [matchId, accountId],
+    );
     if (!rows.length) return null;
     const r = rows[0];
     return { id: r.id, matchId: r.match_id, accountId: r.account_id, seed: Number(r.seed), inputLog: r.input_log };
@@ -185,6 +228,66 @@ export class MysqlDatabase implements Database {
        ON DUPLICATE KEY UPDATE rating=VALUES(rating), wins=VALUES(wins), losses=VALUES(losses)`,
       [r.accountId, r.season, r.rating, r.wins, r.losses],
     );
+  }
+
+  async updateRankings(
+    season: number,
+    accountIds: string[],
+    update: (current: RankingRecord[]) => RankingRecord[],
+  ): Promise<RankingRecord[]> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      // Create missing rows, then lock all of them in a fixed order (no deadlocks
+      // between two concurrent results of the same pair).
+      const ordered = [...new Set(accountIds)].sort();
+      for (const id of ordered) {
+        await conn.execute("INSERT IGNORE INTO rankings (account_id, season, rating, wins, losses) VALUES (?, ?, ?, 0, 0)", [
+          id,
+          season,
+          DEFAULT_RATING,
+        ]);
+      }
+      const byId = new Map<string, RankingRecord>();
+      for (const id of ordered) {
+        const [rows] = await conn.execute<RowDataPacket[]>(
+          "SELECT account_id, season, rating, wins, losses FROM rankings WHERE account_id = ? AND season = ? FOR UPDATE",
+          [id, season],
+        );
+        const r = rows[0];
+        byId.set(id, r
+          ? { accountId: r.account_id, season: r.season, rating: r.rating, wins: r.wins, losses: r.losses }
+          : { accountId: id, season, rating: DEFAULT_RATING, wins: 0, losses: 0 });
+      }
+      const next = update(accountIds.map((id) => ({ ...(byId.get(id) as RankingRecord) })));
+      for (const r of next) {
+        await conn.execute("UPDATE rankings SET rating = ?, wins = ?, losses = ? WHERE account_id = ? AND season = ?", [
+          r.rating,
+          r.wins,
+          r.losses,
+          r.accountId,
+          r.season,
+        ]);
+      }
+      await conn.commit();
+      return next;
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async countRatedMatchesBetween(a: string, b: string, since: number): Promise<number> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS n FROM matches m
+       JOIN match_players pa ON pa.match_id = m.id AND pa.account_id = ?
+       JOIN match_players pb ON pb.match_id = m.id AND pb.account_id = ?
+       WHERE m.rated = 1 AND m.ended_at >= ?`,
+      [a, b, since],
+    );
+    return Number(rows[0]?.n ?? 0);
   }
 
   async topRankings(season: number, limit: number): Promise<LeaderboardEntry[]> {

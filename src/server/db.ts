@@ -1,3 +1,5 @@
+import { DEFAULT_RATING } from "../competitive/elo";
+
 /**
  * Persistence layer contract. MySQL is the single source of truth in production;
  * this interface lets the game services depend on an abstraction so they can be
@@ -30,6 +32,13 @@ export interface MatchRecord {
   endedAt: number;
   winnerId: string | null;
   playerIds: string[];
+  /** True if this (ranked) result changed ELO ratings. */
+  rated?: boolean;
+  /**
+   * SHA-256 (hex) of each player's server-recorded input log, keyed by account
+   * id. Lets the replay endpoint prove a submitted replay is the one played.
+   */
+  inputDigests?: Record<string, string>;
 }
 
 export interface ReplayRecord {
@@ -91,6 +100,12 @@ export interface Database {
   createSession(s: SessionRecord): Promise<void>;
   getSession(tokenHash: string): Promise<SessionRecord | null>;
   deleteSession(tokenHash: string): Promise<void>;
+  /** Revoke every session of an account; returns the removed token hashes. */
+  deleteSessionsForAccount(accountId: string): Promise<string[]>;
+  /** Keep only the `keep` newest sessions of an account; returns the removed token hashes. */
+  trimSessions(accountId: string, keep: number): Promise<string[]>;
+  /** Delete all sessions that expired at or before `now`; returns how many were removed. */
+  purgeExpiredSessions(now: number): Promise<number>;
 
   upsertProfile(p: Profile): Promise<void>;
   getProfile(accountId: string): Promise<Profile | null>;
@@ -98,11 +113,25 @@ export interface Database {
   saveMatch(m: MatchRecord): Promise<void>;
   getMatch(id: string): Promise<MatchRecord | null>;
 
+  /** Throws if the account already has a replay for this match (UNIQUE match_id, account_id). */
   saveReplay(r: ReplayRecord): Promise<void>;
   getReplay(id: string): Promise<ReplayRecord | null>;
+  getReplayFor(matchId: string, accountId: string): Promise<ReplayRecord | null>;
 
   getRanking(accountId: string, season: number): Promise<RankingRecord | null>;
   upsertRanking(r: RankingRecord): Promise<void>;
+  /**
+   * Read-modify-write several rankings atomically (MySQL: one transaction with
+   * row locks). Missing rows start at the default rating. `update` receives the
+   * records in the order of `accountIds` and returns the records to persist.
+   */
+  updateRankings(
+    season: number,
+    accountIds: string[],
+    update: (current: RankingRecord[]) => RankingRecord[],
+  ): Promise<RankingRecord[]>;
+  /** Rated matches both accounts took part in that ended at or after `since`. */
+  countRatedMatchesBetween(a: string, b: string, since: number): Promise<number>;
   topRankings(season: number, limit: number): Promise<LeaderboardEntry[]>;
 
   getSave(accountId: string): Promise<SaveRecord | null>;
@@ -171,6 +200,32 @@ export class InMemoryDatabase implements Database {
     this.sessions.delete(tokenHash);
   }
 
+  async deleteSessionsForAccount(accountId: string): Promise<string[]> {
+    const removed = [...this.sessions.values()].filter((s) => s.accountId === accountId).map((s) => s.tokenHash);
+    for (const h of removed) this.sessions.delete(h);
+    return removed;
+  }
+
+  async trimSessions(accountId: string, keep: number): Promise<string[]> {
+    const mine = [...this.sessions.values()]
+      .filter((s) => s.accountId === accountId)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const removed = mine.slice(Math.max(0, keep)).map((s) => s.tokenHash);
+    for (const h of removed) this.sessions.delete(h);
+    return removed;
+  }
+
+  async purgeExpiredSessions(now: number): Promise<number> {
+    let n = 0;
+    for (const [h, s] of this.sessions) {
+      if (s.expiresAt <= now) {
+        this.sessions.delete(h);
+        n++;
+      }
+    }
+    return n;
+  }
+
   async upsertProfile(p: Profile): Promise<void> {
     this.profiles.set(p.accountId, p);
   }
@@ -188,11 +243,19 @@ export class InMemoryDatabase implements Database {
   }
 
   async saveReplay(r: ReplayRecord): Promise<void> {
+    // Mirrors UNIQUE KEY uq_replays_match_account in MySQL.
+    if (this.replays.has(r.id) || [...this.replays.values()].some((x) => x.matchId === r.matchId && x.accountId === r.accountId)) {
+      throw new Error("duplicate replay");
+    }
     this.replays.set(r.id, r);
   }
 
   async getReplay(id: string): Promise<ReplayRecord | null> {
     return this.replays.get(id) ?? null;
+  }
+
+  async getReplayFor(matchId: string, accountId: string): Promise<ReplayRecord | null> {
+    return [...this.replays.values()].find((r) => r.matchId === matchId && r.accountId === accountId) ?? null;
   }
 
   async getRanking(accountId: string, season: number): Promise<RankingRecord | null> {
@@ -201,6 +264,29 @@ export class InMemoryDatabase implements Database {
 
   async upsertRanking(r: RankingRecord): Promise<void> {
     this.rankings.set(this.rankKey(r.accountId, r.season), r);
+  }
+
+  async updateRankings(
+    season: number,
+    accountIds: string[],
+    update: (current: RankingRecord[]) => RankingRecord[],
+  ): Promise<RankingRecord[]> {
+    // Single-threaded and no await between read and write: already atomic.
+    const current = accountIds.map(
+      (accountId) =>
+        this.rankings.get(this.rankKey(accountId, season)) ?? { accountId, season, rating: DEFAULT_RATING, wins: 0, losses: 0 },
+    );
+    const next = update(current.map((r) => ({ ...r })));
+    for (const r of next) this.rankings.set(this.rankKey(r.accountId, r.season), r);
+    return next;
+  }
+
+  async countRatedMatchesBetween(a: string, b: string, since: number): Promise<number> {
+    let n = 0;
+    for (const m of this.matches.values()) {
+      if (m.rated && m.endedAt >= since && m.playerIds.includes(a) && m.playerIds.includes(b)) n++;
+    }
+    return n;
   }
 
   async topRankings(season: number, limit: number): Promise<LeaderboardEntry[]> {

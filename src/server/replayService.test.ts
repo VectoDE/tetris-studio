@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { submitReplay } from "./replayService";
-import { ReplayRecorder, simulateReplay, serializeReplay, MAX_REPLAY_FRAMES, type ReplayConfig } from "../replay/replay";
+import { createReplayGuard, REPLAY_BUDGET_MS, submitReplay } from "./replayService";
+import {
+  canonicalInputs,
+  ReplayRecorder,
+  simulateReplay,
+  serializeReplay,
+  MAX_REPLAY_FRAMES,
+  type ReplayConfig,
+} from "../replay/replay";
 
 const cfg: ReplayConfig = {
   seed: 999,
@@ -103,5 +110,94 @@ describe("submitReplay (anti-cheat)", () => {
       { budgetMs: 10, now: () => (t += 100) },
     );
     expect(out).toMatchObject({ accepted: false, reason: "too_expensive" });
+  });
+});
+
+describe("submitReplay: DoS and authenticity guards (B1)", () => {
+  const digest = async (t: string) => `sha(${t})`;
+
+  it("accepts at most one replay per (match, account)", async () => {
+    const db = await dbWithMatch();
+    const replay = makeReplay();
+    const body = { matchId: "m1", accountId: "a1", replay: serializeReplay(replay), claimed: claimOf(replay) };
+    expect(await submitReplay(db, { id: "d1", ...body })).toMatchObject({ accepted: true });
+    expect(await submitReplay(db, { id: "d2", ...body })).toMatchObject({ accepted: false, reason: "duplicate" });
+    expect(await db.getReplay("d2")).toBeNull();
+  });
+
+  it("does not simulate the same (match, account) twice in parallel", async () => {
+    const db = await dbWithMatch();
+    const replay = makeReplay();
+    const guard = createReplayGuard(2, 8);
+    const body = { matchId: "m1", accountId: "a1", replay: serializeReplay(replay), claimed: claimOf(replay) };
+    const [a, b] = await Promise.all([
+      submitReplay(db, { id: "p1", ...body }, { guard }),
+      submitReplay(db, { id: "p2", ...body }, { guard }),
+    ]);
+    expect([a.accepted, b.accepted].sort()).toEqual([false, true]);
+    expect([a, b].find((r) => !r.accepted)).toMatchObject({ reason: "duplicate" });
+  });
+
+  it("sheds load with 'busy' once the global queue is full", async () => {
+    const db = new InMemoryDatabase();
+    for (const id of ["m1", "m2", "m3"]) {
+      await db.saveMatch({ id, mode: "ranked", seed: cfg.seed, startedAt: 0, endedAt: 1, winnerId: "a1", playerIds: ["a1", "a2"] });
+    }
+    const replay = makeReplay();
+    const guard = createReplayGuard(1, 1);
+    const body = { accountId: "a1", replay: serializeReplay(replay), claimed: claimOf(replay) };
+    const out = await Promise.all(["m1", "m2", "m3"].map((matchId, i) => submitReplay(db, { id: `b${i}`, matchId, ...body }, { guard })));
+    expect(out.filter((r) => r.accepted)).toHaveLength(2);
+    expect(out.find((r) => !r.accepted)).toMatchObject({ reason: "busy" });
+  });
+
+  it("must match the inputs the server recorded for this player", async () => {
+    const db = new InMemoryDatabase();
+    const replay = makeReplay();
+    const recorded = await digest(canonicalInputs(replay.inputs));
+    await db.saveMatch({
+      id: "m1",
+      mode: "ranked",
+      seed: cfg.seed,
+      startedAt: 0,
+      endedAt: 1,
+      winnerId: "a1",
+      playerIds: ["a1", "a2"],
+      inputDigests: { a1: recorded, a2: await digest("") },
+    });
+    // A different (e.g. optimised offline) input log is rejected before any simulation.
+    const forged = makeReplay();
+    forged.inputs = forged.inputs.slice(1);
+    let simulated = false;
+    const forgedOut = await submitReplay(
+      db,
+      { id: "f1", matchId: "m1", accountId: "a1", replay: serializeReplay(forged), claimed: claimOf(forged) },
+      { digest, now: () => ((simulated = true), 0) },
+    );
+    expect(forgedOut).toMatchObject({ accepted: false, reason: "mismatch" });
+    expect(simulated).toBe(false);
+    // The genuine log is accepted.
+    const ok = await submitReplay(
+      db,
+      { id: "f2", matchId: "m1", accountId: "a1", replay: serializeReplay(replay), claimed: claimOf(replay) },
+      { digest },
+    );
+    expect(ok).toMatchObject({ accepted: true });
+  });
+
+  it("yields to the event loop while simulating", async () => {
+    const db = await dbWithMatch();
+    const replay = { ...makeReplay(), totalFrames: 5000 };
+    let yields = 0;
+    await submitReplay(
+      db,
+      { id: "y1", matchId: "m1", accountId: "a1", replay: serializeReplay(replay), claimed: zeroClaim },
+      { yieldToLoop: async () => void yields++ },
+    );
+    expect(yields).toBeGreaterThanOrEqual(2);
+  });
+
+  it("uses a budget of at most 200 ms compute time", () => {
+    expect(REPLAY_BUDGET_MS).toBeLessThanOrEqual(200);
   });
 });

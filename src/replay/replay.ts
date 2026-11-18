@@ -142,30 +142,27 @@ function checksum(game: Game): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
+/** Frames simulated between two budget checks / event-loop yields. */
+const CHUNK_FRAMES = 1024;
+
 /**
- * Deterministically re-run a replay. Returns the resulting stats + a checksum.
- * Because the engine is deterministic, the same replay always yields the same
- * result on every machine — this is the foundation for replay playback and for
- * server-side anti-cheat verification.
+ * Core re-simulation as a generator: it yields after every {@link CHUNK_FRAMES}
+ * frames so callers can check a budget or hand control back to the event loop.
  */
-export function simulateReplay(
+function* runReplay(
   replay: Replay,
   onFrame?: (game: Game, frame: number) => void,
-  opts: SimulateOptions = {},
-): ReplayResult {
+): Generator<void, ReplayResult, void> {
   if (!Number.isInteger(replay.totalFrames) || replay.totalFrames < 0 || replay.totalFrames > MAX_REPLAY_FRAMES) {
     throw new RangeError("replay length out of range");
   }
   const game = new Game(gameConfig(replay.config));
   game.start();
 
-  const now = opts.now ?? (() => Date.now());
-  const deadline = opts.budgetMs === undefined ? Infinity : now() + opts.budgetMs;
-
   let idx = 0;
   const inputs = replay.inputs;
   for (let frame = 0; frame <= replay.totalFrames; frame++) {
-    if ((frame & 1023) === 0 && now() > deadline) throw new ReplayBudgetExceeded();
+    if ((frame & (CHUNK_FRAMES - 1)) === 0) yield;
     while (idx < inputs.length && inputs[idx].frame === frame) {
       applyAction(game, inputs[idx].action);
       idx++;
@@ -184,6 +181,69 @@ export function simulateReplay(
     frames: replay.totalFrames,
     checksum: checksum(game),
   };
+}
+
+/**
+ * Deterministically re-run a replay. Returns the resulting stats + a checksum.
+ * Because the engine is deterministic, the same replay always yields the same
+ * result on every machine — this is the foundation for replay playback and for
+ * server-side anti-cheat verification.
+ */
+export function simulateReplay(
+  replay: Replay,
+  onFrame?: (game: Game, frame: number) => void,
+  opts: SimulateOptions = {},
+): ReplayResult {
+  const now = opts.now ?? (() => Date.now());
+  const deadline = opts.budgetMs === undefined ? Infinity : now() + opts.budgetMs;
+  const it = runReplay(replay, onFrame);
+  for (;;) {
+    const step = it.next();
+    if (step.done) return step.value;
+    if (now() > deadline) throw new ReplayBudgetExceeded();
+  }
+}
+
+export interface AsyncSimulateOptions {
+  /** Abort once this much *compute* time (sum of all chunks) has been spent. */
+  budgetMs?: number;
+  now?: () => number;
+  /** Hands control back to the event loop between chunks (default: setTimeout 0). */
+  yieldToLoop?: () => Promise<void>;
+}
+
+const defaultYield = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+/**
+ * Like {@link simulateReplay}, but cooperative: it runs in chunks of
+ * {@link CHUNK_FRAMES} frames and yields to the event loop in between, so a
+ * server re-simulation never blocks other requests or WebSocket traffic for
+ * more than one chunk. The budget counts compute time only, not time spent
+ * waiting for the loop.
+ */
+export async function simulateReplayAsync(replay: Replay, opts: AsyncSimulateOptions = {}): Promise<ReplayResult> {
+  const now = opts.now ?? (() => Date.now());
+  const budget = opts.budgetMs ?? Infinity;
+  const yieldToLoop = opts.yieldToLoop ?? defaultYield;
+  const it = runReplay(replay);
+  let used = 0;
+  for (;;) {
+    const t0 = now();
+    const step = it.next();
+    used += now() - t0;
+    if (step.done) return step.value;
+    if (used > budget) throw new ReplayBudgetExceeded();
+    await yieldToLoop();
+  }
+}
+
+/**
+ * Canonical text form of an input list (`frame:action,...`). The gateway
+ * records the inputs it actually applied in this form, so a submitted replay
+ * can be matched against the server's own record of the match.
+ */
+export function canonicalInputs(inputs: ReadonlyArray<ReplayInput>): string {
+  return inputs.map((i) => `${i.frame}:${i.action}`).join(",");
 }
 
 /**

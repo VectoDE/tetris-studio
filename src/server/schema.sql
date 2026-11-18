@@ -1,6 +1,9 @@
 -- Tetris Studio — MySQL 8 schema (InnoDB, utf8mb4).
 -- Single source of truth for accounts, profiles, matches, replays, rankings.
 -- Redis (separate) is used only for ephemeral realtime/cache state.
+--
+-- This file provisions a fresh database. Existing databases are upgraded with
+-- the numbered scripts in ./migrations (applied in order, once each).
 
 CREATE DATABASE IF NOT EXISTS tetris
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -49,8 +52,11 @@ CREATE TABLE IF NOT EXISTS matches (
   started_at BIGINT   NOT NULL,
   ended_at   BIGINT   NOT NULL,
   winner_id  CHAR(36) NULL,
+  -- 1 if this ranked result changed ELO (see rankingService.rankedEligibility).
+  rated      TINYINT(1) NOT NULL DEFAULT 0,
   PRIMARY KEY (id),
   KEY idx_matches_mode (mode),
+  KEY idx_matches_rated_ended (rated, ended_at),
   CONSTRAINT fk_matches_winner FOREIGN KEY (winner_id)
     REFERENCES accounts (id) ON DELETE SET NULL
 ) ENGINE=InnoDB;
@@ -59,7 +65,10 @@ CREATE TABLE IF NOT EXISTS match_players (
   match_id   CHAR(36) NOT NULL,
   account_id CHAR(36) NOT NULL,
   placement  INT      NOT NULL,
+  -- SHA-256 of the input log the gateway applied for this player.
+  input_digest CHAR(64) NULL,
   PRIMARY KEY (match_id, account_id),
+  KEY idx_mp_account (account_id),
   CONSTRAINT fk_mp_match FOREIGN KEY (match_id)
     REFERENCES matches (id) ON DELETE CASCADE,
   CONSTRAINT fk_mp_account FOREIGN KEY (account_id)
@@ -73,6 +82,8 @@ CREATE TABLE IF NOT EXISTS replays (
   seed       BIGINT   NOT NULL,
   input_log  LONGTEXT NOT NULL,
   PRIMARY KEY (id),
+  -- At most one replay per player and match (bounds re-simulation work).
+  UNIQUE KEY uq_replays_match_account (match_id, account_id),
   KEY idx_replays_match (match_id),
   CONSTRAINT fk_replays_match FOREIGN KEY (match_id)
     REFERENCES matches (id) ON DELETE CASCADE
