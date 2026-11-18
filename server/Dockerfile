@@ -1,23 +1,37 @@
 # Tetris Studio multiplayer gateway. Build from the repository root:
 #   docker build -f server/Dockerfile .
+#
+# Stage 1 compiles the TypeScript sources (server + shared ../src modules) into
+# one ESM bundle with esbuild; the runtime image contains only that bundle and
+# the production dependencies (mysql2, ws). No TypeScript loader at runtime.
 
 # node:24-slim, pinned by digest (update together with the tag).
+FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+WORKDIR /app/server
+COPY server/package.json server/package-lock.json ./
+RUN npm ci --ignore-scripts
+COPY server/tsconfig.json ./
+COPY server/src ./src
+COPY src /app/src
+RUN npm run build
+
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS deps
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
-ENV NODE_ENV=production     PORT=8080     METRICS_PORT=9464
-WORKDIR /app
+ENV NODE_ENV=production \
+    PORT=8080 \
+    METRICS_PORT=9464
+WORKDIR /app/server
 # Application files stay root-owned and read-only for the runtime user.
-COPY --from=deps /app/server/node_modules ./server/node_modules
-COPY server/package.json server/tsconfig.json ./server/
-COPY server/src ./server/src
-COPY src ./src
+COPY --from=deps /app/server/node_modules ./node_modules
+COPY server/package.json ./
+COPY --from=build /app/server/dist ./dist
 # uid/gid 1000 = the unprivileged `node` user of the official image.
 USER 1000:1000
-WORKDIR /app/server
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3   CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
-CMD ["node", "--import", "tsx", "src/index.ts"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+CMD ["node", "--enable-source-maps", "dist/index.js"]

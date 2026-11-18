@@ -37,3 +37,10 @@ updates:
     target-branch: main
     schedule:
       interval: weekly
+
+  # Digest-pinned images in docker-compose.yml (mysql, prometheus, grafana).
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: main
+    schedule:
+      interval: weekly

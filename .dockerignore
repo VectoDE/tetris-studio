@@ -5,6 +5,7 @@
 .git
 .github
 dist
+server/dist
 dist-feed
 coverage
 src-tauri
