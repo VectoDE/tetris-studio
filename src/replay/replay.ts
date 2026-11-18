@@ -41,6 +41,27 @@ export const REPLAY_VERSION = 1;
 /** Re-simulation timestep: 60 logical frames per second. */
 export const FRAME_MS = 1000 / 60;
 
+/** Longest accepted replay: 30 minutes at 60 fps. */
+export const MAX_REPLAY_FRAMES = 60 * 60 * 30;
+/** Most inputs a replay may carry (about 28 per second over the full length). */
+export const MAX_REPLAY_INPUTS = 50_000;
+/** Largest serialized replay accepted from a client. */
+export const MAX_REPLAY_BYTES = 1_000_000;
+
+/** Thrown when a re-simulation exceeds its wall-clock budget. */
+export class ReplayBudgetExceeded extends Error {
+  constructor() {
+    super("replay simulation exceeded its time budget");
+    this.name = "ReplayBudgetExceeded";
+  }
+}
+
+export interface SimulateOptions {
+  /** Abort (throw {@link ReplayBudgetExceeded}) once this many ms have passed. */
+  budgetMs?: number;
+  now?: () => number;
+}
+
 function physicsFor(p: "modern" | "nes") {
   return p === "nes" ? NES_PHYSICS : MODERN_PHYSICS;
 }
@@ -130,13 +151,21 @@ function checksum(game: Game): string {
 export function simulateReplay(
   replay: Replay,
   onFrame?: (game: Game, frame: number) => void,
+  opts: SimulateOptions = {},
 ): ReplayResult {
+  if (!Number.isInteger(replay.totalFrames) || replay.totalFrames < 0 || replay.totalFrames > MAX_REPLAY_FRAMES) {
+    throw new RangeError("replay length out of range");
+  }
   const game = new Game(gameConfig(replay.config));
   game.start();
+
+  const now = opts.now ?? (() => Date.now());
+  const deadline = opts.budgetMs === undefined ? Infinity : now() + opts.budgetMs;
 
   let idx = 0;
   const inputs = replay.inputs;
   for (let frame = 0; frame <= replay.totalFrames; frame++) {
+    if ((frame & 1023) === 0 && now() > deadline) throw new ReplayBudgetExceeded();
     while (idx < inputs.length && inputs[idx].frame === frame) {
       applyAction(game, inputs[idx].action);
       idx++;
@@ -179,8 +208,22 @@ export function serializeReplay(replay: Replay): string {
   return JSON.stringify(replay);
 }
 
-/** Parse + validate an untrusted replay; returns null if malformed. */
+function isInt(v: unknown, min: number, max: number): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+}
+
+function optInt(v: unknown, fallback: number, min: number, max: number): number | null {
+  if (v === undefined) return fallback;
+  return isInt(v, min, max) ? v : null;
+}
+
+/**
+ * Parse + validate an untrusted replay; returns null if malformed. All numbers
+ * must be integers in sane ranges and the length is capped, so a single replay
+ * cannot pin the CPU (see MAX_REPLAY_FRAMES / MAX_REPLAY_INPUTS).
+ */
 export function deserializeReplay(raw: string): Replay | null {
+  if (typeof raw !== "string" || raw.length > MAX_REPLAY_BYTES) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -190,38 +233,48 @@ export function deserializeReplay(raw: string): Replay | null {
   if (typeof data !== "object" || data === null) return null;
   const d = data as Record<string, unknown>;
   if (d.version !== REPLAY_VERSION) return null;
-  if (typeof d.totalFrames !== "number" || d.totalFrames < 0) return null;
-  if (!Array.isArray(d.inputs)) return null;
+  const totalFrames = d.totalFrames;
+  if (!isInt(totalFrames, 0, MAX_REPLAY_FRAMES)) return null;
+  if (!Array.isArray(d.inputs) || d.inputs.length > MAX_REPLAY_INPUTS) return null;
   if (typeof d.config !== "object" || d.config === null) return null;
 
   const c = d.config as Record<string, unknown>;
   if (c.physics !== "modern" && c.physics !== "nes") return null;
-  if (typeof c.seed !== "number") return null;
+  const seed = c.seed;
+  const physics = c.physics;
+  if (!isInt(seed, 0, 0xffffffff)) return null;
+  const startLevel = optInt(c.startLevel, 1, 1, 30);
+  const lockDelayMs = optInt(c.lockDelayMs, 500, 0, 5000);
+  const maxLockResets = optInt(c.maxLockResets, 15, 0, 100);
+  const softDropFactor = optInt(c.softDropFactor, 20, 1, 100);
+  if (startLevel === null || lockDelayMs === null || maxLockResets === null || softDropFactor === null) return null;
+  if (c.gravity !== undefined && typeof c.gravity !== "boolean") return null;
 
   const inputs: ReplayInput[] = [];
   let lastFrame = -1;
   for (const item of d.inputs) {
     if (typeof item !== "object" || item === null) return null;
     const it = item as Record<string, unknown>;
-    if (typeof it.frame !== "number" || it.frame < 0) return null;
-    if (it.frame < lastFrame) return null; // inputs must be chronological
+    const frame = it.frame;
+    if (!isInt(frame, 0, totalFrames)) return null;
+    if (frame < lastFrame) return null; // inputs must be chronological
     if (typeof it.action !== "string" || !VALID_ACTIONS.has(it.action as InputAction)) return null;
-    inputs.push({ frame: it.frame, action: it.action as InputAction });
-    lastFrame = it.frame;
+    inputs.push({ frame, action: it.action as InputAction });
+    lastFrame = frame;
   }
 
   return {
     version: REPLAY_VERSION,
     config: {
-      seed: c.seed,
-      startLevel: typeof c.startLevel === "number" ? c.startLevel : 1,
-      lockDelayMs: typeof c.lockDelayMs === "number" ? c.lockDelayMs : 500,
-      maxLockResets: typeof c.maxLockResets === "number" ? c.maxLockResets : 15,
-      softDropFactor: typeof c.softDropFactor === "number" ? c.softDropFactor : 20,
+      seed,
+      startLevel,
+      lockDelayMs,
+      maxLockResets,
+      softDropFactor,
       gravity: c.gravity !== false,
-      physics: c.physics,
+      physics,
     },
     inputs,
-    totalFrames: d.totalFrames,
+    totalFrames,
   };
 }

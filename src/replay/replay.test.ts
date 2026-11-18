@@ -5,6 +5,9 @@ import {
   verifyReplay,
   serializeReplay,
   deserializeReplay,
+  MAX_REPLAY_FRAMES,
+  MAX_REPLAY_INPUTS,
+  ReplayBudgetExceeded,
   type Replay,
   type ReplayConfig,
 } from "./replay";
@@ -78,5 +81,28 @@ describe("replay", () => {
     const r = rec.build();
     // NES disables hard drop; pieces should still settle via gravity ticks only.
     expect(simulateReplay(r)).toEqual(simulateReplay(r));
+  });
+
+  it("caps replay length, input count and config ranges", () => {
+    const base = { version: 1, config: cfg, inputs: [] as unknown[], totalFrames: 10 };
+    const parse = (o: unknown) => deserializeReplay(JSON.stringify(o));
+    expect(parse(base)).not.toBeNull();
+    expect(parse({ ...base, totalFrames: MAX_REPLAY_FRAMES + 1 })).toBeNull();
+    expect(parse({ ...base, totalFrames: 1e18 })).toBeNull();
+    expect(parse({ ...base, totalFrames: 1.5 })).toBeNull();
+    expect(parse({ ...base, inputs: Array.from({ length: MAX_REPLAY_INPUTS + 1 }, () => ({ frame: 0, action: "left" })) })).toBeNull();
+    expect(parse({ ...base, inputs: [{ frame: 11, action: "left" }] })).toBeNull();
+    expect(parse({ ...base, config: { ...cfg, startLevel: 999 } })).toBeNull();
+    expect(parse({ ...base, config: { ...cfg, seed: -1 } })).toBeNull();
+    expect(parse({ ...base, config: { ...cfg, gravity: "no" } })).toBeNull();
+  });
+
+  it("simulateReplay refuses out-of-range lengths and honours a time budget", () => {
+    const r = sampleReplay();
+    expect(() => simulateReplay({ ...r, totalFrames: MAX_REPLAY_FRAMES + 1 })).toThrow(RangeError);
+    let t = 0;
+    expect(() => simulateReplay({ ...r, totalFrames: 5000 }, undefined, { budgetMs: 5, now: () => (t += 10) })).toThrow(
+      ReplayBudgetExceeded,
+    );
   });
 });
