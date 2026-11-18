@@ -28,7 +28,12 @@ export const LOGIN_LIMITS = {
   maxQueuedPerAccount: 8,
   /** Known-device failures per hour before 429 (separate, higher budget). */
   knownCapPerHour: 50,
-  /** Accounts tracked at most (least recently used dropped first). */
+  /**
+   * Accounts tracked at most. Only cold entries (no attempt within the last
+   * hour) are dropped to make room; when every entry is hot, a new e-mail of an
+   * unknown device is refused (429, fail-closed). Throttled accounts are always
+   * hot, so a spray of other e-mails can never reset them.
+   */
   maxAccounts: 50_000,
   /** Failure timestamps kept per account and class (bounds memory with a challenge, where there is no hourly cap). */
   maxEntriesPerAccount: 1000,
@@ -50,12 +55,29 @@ export class LoginQueueFullError extends Error {
   }
 }
 
+/** Every tracked account had an attempt within the last hour; no room for a new unknown one. */
+export class LoginGuardFullError extends Error {
+  constructor() {
+    super("login guard is full of active accounts");
+    this.name = "LoginGuardFullError";
+  }
+}
+
 interface AccountState {
   unknown: number[];
   known: number[];
   tail: Promise<void>;
   queued: number;
   nextCheckAt: number;
+  /** Time of the latest reservation; the map is ordered by it (oldest first). */
+  lastAt: number;
+}
+
+/** Number of timestamps in the sorted list that are newer than `cutoff`. */
+function countAfter(list: number[], cutoff: number): number {
+  let n = 0;
+  for (let i = list.length - 1; i >= 0 && list[i] > cutoff; i--) n++;
+  return n;
 }
 
 /** A failure booked before the password check; taken back on success. */
@@ -74,57 +96,88 @@ export class AccountLoginGuard {
     private readonly limits: LoginLimits = LOGIN_LIMITS,
   ) {}
 
-  private get(key: string): AccountState {
+  /**
+   * Get or create the state of `key` and mark it as most recently used.
+   * Only called from {@link reserve}: reads never create state, so probing
+   * e-mails cannot fill the table. Throws {@link LoginGuardFullError} for a
+   * new unknown-device key when no cold entry can be dropped.
+   */
+  private touch(key: string, kind: DeviceClass): AccountState {
+    const t = this.now();
     let s = this.state.get(key);
     if (s) {
-      // LRU: an account under attack stays tracked even if many other
-      // e-mails are sprayed to push it out.
       this.state.delete(key);
-      this.state.set(key, s);
     } else {
-      s = { unknown: [], known: [], tail: Promise.resolve(), queued: 0, nextCheckAt: 0 };
-      this.state.set(key, s);
-      while (this.state.size > this.limits.maxAccounts) {
-        const first = this.state.keys().next();
-        if (first.done) break;
-        this.state.delete(first.value);
+      if (this.state.size >= this.limits.maxAccounts && !this.evictCold(t) && kind === "unknown") {
+        throw new LoginGuardFullError();
       }
+      // Known devices carry a token the server signed after a successful login,
+      // so they cannot be sprayed; they may exceed the bound when it is full.
+      s = { unknown: [], known: [], tail: Promise.resolve(), queued: 0, nextCheckAt: 0, lastAt: t };
     }
-    const cutoff = this.now() - HOUR_MS;
+    s.lastAt = t;
+    this.state.set(key, s);
+    const cutoff = t - HOUR_MS;
     while (s.unknown.length > 0 && s.unknown[0] <= cutoff) s.unknown.shift();
     while (s.known.length > 0 && s.known[0] <= cutoff) s.known.shift();
     return s;
   }
 
-  private recentUnknown(s: AccountState): number {
-    const cutoff = this.now() - this.limits.thresholdWindowMs;
-    let n = 0;
-    for (let i = s.unknown.length - 1; i >= 0 && s.unknown[i] > cutoff; i--) n++;
-    return n;
+  /**
+   * Drop cold entries (latest attempt more than an hour ago, nothing queued)
+   * from the front until there is room. Returns false if the oldest entry is
+   * still hot, i.e. every entry is.
+   */
+  private evictCold(t: number): boolean {
+    const cutoff = t - HOUR_MS;
+    while (this.state.size >= this.limits.maxAccounts) {
+      const first = this.state.entries().next();
+      if (first.done) break;
+      const [k, s] = first.value;
+      if (s.lastAt > cutoff || s.queued > 0) return false;
+      this.state.delete(k);
+    }
+    return true;
   }
 
-  /** Unknown devices are throttled once the threshold is reached (reservations included). */
+  /** Number of tracked accounts (for tests and metrics). */
+  size(): number {
+    return this.state.size;
+  }
+
+  private recentUnknown(s: AccountState): number {
+    return countAfter(s.unknown, this.now() - this.limits.thresholdWindowMs);
+  }
+
+  /** Unknown devices are throttled once the threshold is reached (reservations included). Read-only. */
   throttled(key: string): boolean {
-    return this.recentUnknown(this.get(key)) >= this.limits.threshold;
+    const s = this.state.get(key);
+    return s !== undefined && this.recentUnknown(s) >= this.limits.threshold;
   }
 
   /**
    * Milliseconds until another attempt of this class is allowed by the hourly
    * caps, 0 if allowed. `hardCap` applies to unknown devices only when no
-   * challenge is configured.
+   * challenge is configured. Read-only.
    */
   capWaitMs(key: string, kind: DeviceClass, hardCap: boolean): number {
-    const s = this.get(key);
+    const s = this.state.get(key);
+    if (!s) return 0;
     const list = kind === "known" ? s.known : s.unknown;
     const cap = kind === "known" ? this.limits.knownCapPerHour : hardCap ? this.limits.unknownHardCapPerHour : Infinity;
-    if (list.length < cap) return 0;
-    return Math.max(1, list[list.length - cap] + HOUR_MS - this.now());
+    const t = this.now();
+    if (countAfter(list, t - HOUR_MS) < cap) return 0;
+    return Math.max(1, list[list.length - cap] + HOUR_MS - t);
   }
 
-  /** Book the attempt as a failure before any await (parallel requests see it). */
+  /**
+   * Book the attempt as a failure before any await (parallel requests see it).
+   * Throws {@link LoginGuardFullError} (answer 429) when a new unknown-device
+   * account cannot be tracked.
+   */
   reserve(key: string, kind: DeviceClass): Reservation {
-    const s = this.get(key);
-    const at = this.now();
+    const s = this.touch(key, kind);
+    const at = s.lastAt;
     const list = kind === "known" ? s.known : s.unknown;
     list.push(at);
     if (list.length > this.limits.maxEntriesPerAccount) list.shift();
@@ -138,6 +191,8 @@ export class AccountLoginGuard {
     const list = r.kind === "known" ? s.known : s.unknown;
     const i = list.lastIndexOf(r.at);
     if (i >= 0) list.splice(i, 1);
+    // Nothing left to remember: free the slot (a successful login is not an attack).
+    if (s.unknown.length === 0 && s.known.length === 0 && s.queued === 0) this.state.delete(r.key);
   }
 
   private pauseMs(s: AccountState): number {
@@ -152,7 +207,8 @@ export class AccountLoginGuard {
    * checks. Throws {@link LoginQueueFullError} when too many are waiting.
    */
   async serialize<T>(key: string, check: () => Promise<T>): Promise<T> {
-    const s = this.get(key);
+    // The caller reserved synchronously just before, so the entry exists.
+    const s = this.state.get(key) ?? this.touch(key, "unknown");
     if (s.queued >= this.limits.maxQueuedPerAccount) throw new LoginQueueFullError();
     s.queued++;
     const previous = s.tail;

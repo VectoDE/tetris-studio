@@ -1,5 +1,5 @@
 import type { Database } from "./db";
-import { login, registerAccount, type Hasher } from "./accountService";
+import { login, loginEmailKey, registerAccount, type Hasher } from "./accountService";
 import {
   authenticate,
   bearerToken,
@@ -15,9 +15,11 @@ import { FailureBackoff, RateLimiter } from "./rateLimit";
 import {
   AccountLoginGuard,
   issueDeviceToken,
+  LoginGuardFullError,
   LoginQueueFullError,
   verifyDeviceToken,
   type DeviceSigner,
+  type LoginLimits,
   type Reservation,
 } from "./loginGuard";
 import { OverloadedError } from "./concurrency";
@@ -70,6 +72,8 @@ export interface ApiDeps {
    * known for this account. Without it every device counts as unknown.
    */
   signDevice?: DeviceSigner;
+  /** Per-account login limits; defaults to LOGIN_LIMITS (injectable for tests). */
+  loginLimits?: LoginLimits;
   /** Pause between serialised login checks; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string, err?: unknown) => void;
@@ -111,6 +115,7 @@ const json = (status: number, body: unknown, headers?: Record<string, string>): 
 const tooMany = (retryAfterMs: number): ApiResponse =>
   json(429, { ok: false, reason: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) });
 const unauthorized = (): ApiResponse => json(401, { ok: false, reason: "unauthorized" }, { "www-authenticate": "Bearer" });
+const invalidCredentials = (): ApiResponse => json(401, { ok: false, reason: "invalid_credentials" });
 const busy = (): ApiResponse => json(503, { ok: false, reason: "busy" }, { "retry-after": "1" });
 
 /**
@@ -138,7 +143,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
 
   const loginBackoff = new FailureBackoff(LOGIN_BACKOFF, now);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const accountGuard = new AccountLoginGuard(now, sleep);
+  const accountGuard = new AccountLoginGuard(now, sleep, deps.loginLimits);
   const replayGuard = deps.replayGuard ?? createReplayGuard();
   const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
   const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
@@ -185,7 +190,10 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
-      const emailKey = typeof b.email === "string" ? b.email.normalize("NFKC").trim().toLowerCase().slice(0, 254) : "";
+      // Input that cannot belong to any account is refused before any
+      // per-account state is read or written (no table filling by probing).
+      const emailKey = loginEmailKey(b.email, b.password);
+      if (emailKey === null) return invalidCredentials();
       const backoffKey = emailKey + "|" + ip;
       const known = deps.signDevice ? await verifyDeviceToken(deps.signDevice, b.deviceToken, emailKey, now()) : false;
       const challengeToken =
@@ -210,7 +218,17 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       const capWait = accountGuard.capWaitMs(emailKey, kind, kind === "unknown" && throttled && !deps.verifyChallenge);
       if (capWait > 0) return tooMany(capWait);
       loginBackoff.fail(backoffKey);
-      const reservation: Reservation = accountGuard.reserve(emailKey, kind);
+      let reservation: Reservation;
+      try {
+        reservation = accountGuard.reserve(emailKey, kind);
+      } catch (e) {
+        if (e instanceof LoginGuardFullError) {
+          // Fail-closed: every tracked account is active, no room for a new one.
+          loginBackoff.unfail(backoffKey);
+          return tooMany(60_000);
+        }
+        throw e;
+      }
       const check = () => login(deps.db, deps.hasher, b.email, b.password);
       let out: Awaited<ReturnType<typeof login>>;
       try {
@@ -218,7 +236,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         // an exponential pause. Known devices are never queued behind attackers.
         out = kind === "unknown" && throttled && !deps.verifyChallenge ? await accountGuard.serialize(emailKey, check) : await check();
       } catch (e) {
-        if (e instanceof LoginQueueFullError) {
+        if (e instanceof LoginQueueFullError || e instanceof LoginGuardFullError) {
           // No password check happened: give both bookings back.
           accountGuard.release(reservation);
           loginBackoff.unfail(backoffKey);
@@ -226,7 +244,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         }
         throw e;
       }
-      if (!out.ok) return json(401, { ok: false, reason: "invalid_credentials" });
+      if (!out.ok) return invalidCredentials();
       loginBackoff.reset(backoffKey);
       accountGuard.release(reservation);
       const deviceToken = deps.signDevice

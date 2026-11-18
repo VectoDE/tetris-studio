@@ -264,6 +264,42 @@ describe("httpApi: authentication", () => {
     expect((await ownerLogin(call, "203.0.113.9", { deviceToken: ownerToken })).status).toBe(200);
   });
 
+  it("an e-mail spray cannot reset the limit of a throttled account (R3-M1)", async () => {
+    const { call } = setup({
+      verifyChallenge: async (token) => token === "human",
+      loginLimits: { ...LOGIN_LIMITS, maxAccounts: 20 },
+    });
+    await registerAndLogin(call, "a@b.com", "alice");
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    expect((await ownerLogin(call, "203.0.113.9")).body).toMatchObject({ challenge: "required" });
+    // Input that cannot belong to any account: plain 401, the guard is not touched.
+    const invalid = [
+      { email: "no-at-sign", password: "pw" },
+      { email: "x@y.com", password: "" },
+      { email: "x@y.com", password: "p".repeat(257) },
+      { email: 42, password: "pw" },
+      { email: "a".repeat(250) + "@y.com", password: "pw" },
+    ];
+    for (const [i, body] of invalid.entries()) {
+      const r = await call({ method: "POST", path: "/auth/login", ip: ipFor(400 + i), body: JSON.stringify(body) });
+      expect(r).toEqual({ status: 401, body: { ok: false, reason: "invalid_credentials" }, headers: undefined });
+    }
+    // Valid-looking e-mails from many networks, the victim is never named.
+    const spray: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      const r = await call({ method: "POST", path: "/auth/login", ip: ipFor(500 + i), body: JSON.stringify({ email: `s${i}@x.com`, password: "pw" }) });
+      spray.push(r.status);
+    }
+    // 19 free slots (the victim holds one), then fail-closed.
+    expect(spray.filter((x) => x === 401)).toHaveLength(19);
+    expect(spray.slice(19).every((x) => x === 429)).toBe(true);
+    // The victim is still throttled: unknown devices still need the challenge.
+    const after = await ownerLogin(call, "203.0.113.9");
+    expect(after.status).toBe(429);
+    expect(after.body).toMatchObject({ challenge: "required" });
+    expect((await ownerLogin(call, "203.0.113.9", { challengeToken: "human" })).status).toBe(200);
+  });
+
   it("successful logins do not count towards the backoff", async () => {
     const { call } = setup();
     await registerAndLogin(call, "a@b.com", "alice");

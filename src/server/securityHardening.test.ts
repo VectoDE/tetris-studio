@@ -1,4 +1,4 @@
-import { AccountLoginGuard, LOGIN_LIMITS } from "./loginGuard";
+import { AccountLoginGuard, LOGIN_LIMITS, LoginGuardFullError } from "./loginGuard";
 import { describe, expect, it } from "vitest";
 import { ConcurrencyGate, OverloadedError } from "./concurrency";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "./clientAddress";
@@ -275,16 +275,60 @@ describe("deriveForVerify (B6 load shedding)", () => {
 });
 
 describe("AccountLoginGuard bookkeeping", () => {
-  it("keeps an account under attack tracked while other e-mails are sprayed (LRU)", () => {
+  it("reads never create state: probing many e-mails leaves a throttled account throttled (R3-M1 PoC)", () => {
+    const t = 0;
+    const g = new AccountLoginGuard(() => t, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 1000 });
+    for (let i = 0; i < 100; i++) g.reserve("victim@x", "unknown");
+    expect(g.throttled("victim@x")).toBe(true);
+    const capBefore = g.capWaitMs("victim@x", "unknown", true);
+    expect(capBefore).toBeGreaterThan(0);
+    for (let i = 0; i < 1000; i++) {
+      expect(g.throttled("spray" + i)).toBe(false);
+      expect(g.capWaitMs("spray" + i, "unknown", true)).toBe(0);
+    }
+    expect(g.size()).toBe(1);
+    expect(g.throttled("victim@x")).toBe(true);
+    expect(g.capWaitMs("victim@x", "unknown", true)).toBe(capBefore);
+  });
+
+  it("a spray of reservations never evicts hot accounts; new unknown keys fail closed (R3-M1)", () => {
     let t = 0;
     const g = new AccountLoginGuard(() => t, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 3 });
     for (let i = 0; i < LOGIN_LIMITS.threshold; i++) g.reserve("victim", "unknown");
-    expect(g.throttled("victim")).toBe(true);
-    for (let i = 0; i < 10; i++) {
-      g.reserve(`spray${i}`, "unknown");
+    // The victim is not touched again while the spray runs.
+    g.reserve("spray0", "unknown");
+    t += 1;
+    g.reserve("spray1", "unknown");
+    t += 1;
+    for (let i = 2; i < 50; i++) {
+      expect(() => g.reserve(`spray${i}`, "unknown")).toThrow(LoginGuardFullError);
       t += 1;
-      expect(g.throttled("victim")).toBe(true); // touched, so never the oldest
     }
+    expect(g.size()).toBe(3);
+    expect(g.throttled("victim")).toBe(true);
+    // Known devices (server-signed token) are still let through when full.
+    expect(() => g.reserve("owner-elsewhere", "known")).not.toThrow();
+  });
+
+  it("only cold entries (no attempt within the last hour) make room", () => {
+    let t = 0;
+    const g = new AccountLoginGuard(() => t, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 2 });
+    g.reserve("old", "unknown");
+    t = 30 * 60_000;
+    for (let i = 0; i < LOGIN_LIMITS.threshold; i++) g.reserve("victim", "unknown");
+    expect(() => g.reserve("new1", "unknown")).toThrow(LoginGuardFullError);
+    t = 60 * 60_000 + 1; // "old" is cold now, the victim is not
+    expect(() => g.reserve("new1", "unknown")).not.toThrow();
+    expect(() => g.reserve("new2", "unknown")).toThrow(LoginGuardFullError);
+    expect(g.throttled("victim")).toBe(true);
+  });
+
+  it("a successful login frees its slot again", () => {
+    const g = new AccountLoginGuard(() => 0, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 1 });
+    const r = g.reserve("owner", "unknown");
+    g.release(r);
+    expect(g.size()).toBe(0);
+    expect(() => g.reserve("other", "unknown")).not.toThrow();
   });
 
   it("bounds the stored failures per account", () => {

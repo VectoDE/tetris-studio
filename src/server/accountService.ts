@@ -74,6 +74,21 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
   return { ok: true };
 }
 
+/**
+ * Synchronous shape check of login input: returns the normalised e-mail, or
+ * null when the input cannot belong to any account (no string, bad e-mail
+ * format, empty or oversized password). Lets the API answer 401 without
+ * touching any per-account state.
+ */
+export function loginEmailKey(email: unknown, password: unknown): string | null {
+  if (typeof email !== "string" || typeof password !== "string") return null;
+  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return null;
+  if (email.length > 4 * MAX_EMAIL_LENGTH) return null;
+  const normalized = normalizeEmail(email);
+  if (normalized.length > MAX_EMAIL_LENGTH || !EMAIL_RE.test(normalized)) return null;
+  return normalized;
+}
+
 /** Login never says whether the e-mail or the password was wrong. */
 export type LoginResult = { ok: true; accountId: string } | { ok: false; reason: "invalid_credentials" };
 
@@ -84,10 +99,8 @@ export type LoginResult = { ok: true; accountId: string } | { ok: false; reason:
  */
 export async function login(db: Database, hasher: Hasher, email: unknown, password: unknown): Promise<LoginResult> {
   const fail: LoginResult = { ok: false, reason: "invalid_credentials" };
-  if (typeof email !== "string" || typeof password !== "string") return fail;
-  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return fail;
-  const normalized = normalizeEmail(email);
-  if (normalized.length > MAX_EMAIL_LENGTH) return fail;
+  const normalized = loginEmailKey(email, password);
+  if (normalized === null || typeof password !== "string") return fail;
 
   const account = await db.getAccountByEmail(normalized);
   if (!account) {
