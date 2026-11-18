@@ -1,27 +1,55 @@
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Gateway, type Socket } from "../../src/net/gateway";
-import { parseClientMessage, type ServerMessage } from "../../src/net/protocol";
+import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, type ServerMessage } from "../../src/net/protocol";
 import { InMemoryDatabase, type Database } from "../../src/server/db";
-import { submitReplay } from "../../src/server/replayService";
 import { applyRankedResult } from "../../src/server/rankingService";
 import { currentSeason } from "../../src/competitive/season";
-import { login, registerAccount } from "../../src/server/accountService";
-import { loadSave, syncSave } from "../../src/server/saveService";
-import { recordEvent } from "../../src/server/telemetryService";
+import { authenticate, type TokenCrypto } from "../../src/server/sessionService";
+import { bodyLimitFor, createApi } from "../../src/server/httpApi";
+import { TokenBucket } from "../../src/server/rateLimit";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { scryptHasher } from "./scryptHasher";
-import { randomUUID } from "node:crypto";
+
+const PORT = Number(process.env.PORT ?? 8080);
+/** Prometheus scrape port. Kept off the public port; do not publish it. */
+const METRICS_PORT = Number(process.env.METRICS_PORT ?? 9464);
+const METRICS_HOST = process.env.METRICS_HOST ?? "127.0.0.1";
+/** Only trust X-Forwarded-For when a reverse proxy in front sets it. */
+const TRUST_PROXY = process.env.TRUST_PROXY === "1";
+/** Browser origins allowed to open a WebSocket. Clients without Origin (native) are allowed. */
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean),
+);
+const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS ?? 2000);
+const MAX_CONNECTIONS_PER_IP = Number(process.env.MAX_CONNECTIONS_PER_IP ?? 8);
+const HELLO_TIMEOUT_MS = 10_000;
+const HEARTBEAT_MS = 30_000;
+const BODY_TIMEOUT_MS = 10_000;
+
+process.on("unhandledRejection", (reason) => {
+  console.error("[server] unhandled rejection", reason);
+});
 
 const metrics = createGameMetrics();
 
-const PORT = Number(process.env.PORT ?? 8080);
+const tokens: TokenCrypto = {
+  randomToken: () => randomBytes(32).toString("hex"),
+  hashToken: async (t) => createHash("sha256").update(t).digest("hex"),
+};
 
 /** Wire MySQL when configured; otherwise fall back to in-memory for local dev. */
 async function createDatabase(): Promise<Database> {
   const url = process.env.DATABASE_URL;
   if (!url) {
-    console.warn("[db] DATABASE_URL not set — using in-memory store (data is not persisted)");
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("DATABASE_URL must be set in production");
+    }
+    console.warn("[db] DATABASE_URL not set, using in-memory store (data is not persisted)");
     return new InMemoryDatabase();
   }
   // Lazy import keeps mysql2 out of the dev/in-memory path.
@@ -32,37 +60,220 @@ async function createDatabase(): Promise<Database> {
 const db = await createDatabase();
 
 const gateway = new Gateway({
+  authenticate: (token) => authenticate(db, tokens, token, Date.now()),
+  loadRating: async (accountId) => (await db.getRanking(accountId, currentSeason()))?.rating ?? 1000,
   onResult: (r) => {
-    // Persist ELO only for ranked 1v1 results with a decisive winner.
-    if (r.kind !== "ranked" || !r.winnerId || r.playerIds.length !== 2) return;
-    const loserId = r.playerIds.find((id) => id !== r.winnerId);
-    if (!loserId) return;
-    void applyRankedResult(db, currentSeason(), r.winnerId, loserId).catch((e) =>
-      console.error("[ranking] failed to persist result", e),
-    );
+    void (async () => {
+      await db.saveMatch({
+        id: r.matchId,
+        mode: r.kind,
+        seed: r.seed,
+        startedAt: r.startedAt,
+        endedAt: r.endedAt,
+        winnerId: r.winnerId,
+        playerIds: r.playerIds,
+      });
+      // Persist ELO only for ranked 1v1 results with a decisive winner.
+      if (r.kind !== "ranked" || !r.winnerId || r.playerIds.length !== 2) return;
+      const loserId = r.playerIds.find((id) => id !== r.winnerId);
+      if (!loserId) return;
+      await applyRankedResult(db, currentSeason(), r.winnerId, loserId);
+    })().catch((e) => console.error("[match] failed to persist result", e));
   },
 });
 
-function readBody(req: import("node:http").IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let body = "";
-    req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 2_000_000) reject(new Error("payload too large"));
+const api = createApi({
+  db,
+  hasher: scryptHasher,
+  tokens,
+  newId: () => randomUUID(),
+  onReplay: (accepted) => {
+    metrics.inc("tetris_replays_submitted_total");
+    if (!accepted) metrics.inc("tetris_replays_rejected_total");
+  },
+});
+
+function clientIp(req: IncomingMessage): string {
+  if (TRUST_PROXY) {
+    const xff = req.headers["x-forwarded-for"];
+    const value = Array.isArray(xff) ? xff[xff.length - 1] : xff;
+    // Rightmost entry is the one appended by our own proxy.
+    const last = value?.split(",").pop()?.trim();
+    if (last) return last;
+  }
+  return req.socket.remoteAddress ?? "unknown";
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "content-type": "application/json; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+};
+
+function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
+  if (res.headersSent) return;
+  res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
+  res.end(body === undefined ? undefined : JSON.stringify(body));
+}
+
+/** Read a request body, aborting with 413 as soon as `limit` bytes are exceeded. */
+function readBody(req: IncomingMessage, res: ServerResponse, limit: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const declared = Number(req.headers["content-length"] ?? NaN);
+    if (Number.isFinite(declared) && declared > limit) {
+      send(res, 413, { ok: false, reason: "payload_too_large" }, { connection: "close" });
+      req.destroy();
+      resolve(null);
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (v: string | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(v);
+    };
+    const timer = setTimeout(() => {
+      send(res, 408, { ok: false, reason: "timeout" }, { connection: "close" });
+      req.destroy();
+      finish(null);
+    }, BODY_TIMEOUT_MS);
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        send(res, 413, { ok: false, reason: "payload_too_large" }, { connection: "close" });
+        req.destroy();
+        finish(null);
+        return;
+      }
+      chunks.push(chunk);
     });
-    req.on("end", () => resolve(body));
-    req.on("error", reject);
+    req.on("end", () => finish(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", () => finish(null));
   });
 }
 
 const http = createServer((req, res) => {
-  if (req.url === "/health") {
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end(JSON.stringify({ ok: true, matches: gateway.matchCount() }));
-    return;
-  }
+  void (async () => {
+    const method = req.method ?? "GET";
+    const path = (req.url ?? "/").split("?")[0];
+    const limit = bodyLimitFor(method, path);
+    let body = "";
+    if (limit > 0) {
+      const read = await readBody(req, res, limit);
+      if (read === null) return;
+      body = read;
+    }
+    const headers: Record<string, string | undefined> = {};
+    for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
+    const out = await api({ method, path, headers, body, ip: clientIp(req) });
+    send(res, out.status, out.body, out.headers);
+  })().catch((e) => {
+    console.error("[http] request failed", e);
+    send(res, 500, { ok: false, reason: "internal_error" });
+  });
+});
+http.requestTimeout = 30_000;
+http.headersTimeout = 15_000;
 
-  // Prometheus scrape endpoint.
+// ---- WebSocket gateway -------------------------------------------------------
+
+const connectionsPerIp = new Map<string, number>();
+/** Heartbeat state per socket: false once a ping went unanswered. */
+const answeredPing = new WeakMap<WebSocket, boolean>();
+let openConnections = 0;
+
+const wss = new WebSocketServer({
+  server: http,
+  maxPayload: MAX_CLIENT_MESSAGE_BYTES,
+  verifyClient: (info, done) => {
+    const origin = info.origin || info.req.headers.origin;
+    if (origin && !ALLOWED_ORIGINS.has(origin)) return done(false, 403, "origin not allowed");
+    const ip = clientIp(info.req);
+    if (openConnections >= MAX_CONNECTIONS) return done(false, 503, "server full");
+    if ((connectionsPerIp.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return done(false, 429, "too many connections");
+    done(true);
+  },
+});
+
+wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
+  const ip = clientIp(req);
+  openConnections++;
+  connectionsPerIp.set(ip, (connectionsPerIp.get(ip) ?? 0) + 1);
+
+  const id = randomUUID();
+  const socket: Socket = {
+    id,
+    send: (msg: ServerMessage) => {
+      if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+    },
+    close: () => ws.close(1008),
+  };
+  gateway.connect(socket);
+
+  // 30 messages/s sustained, bursts up to 60.
+  const bucket = new TokenBucket(30, 60);
+  answeredPing.set(ws, true);
+  ws.on("pong", () => answeredPing.set(ws, true));
+
+  const helloTimer = setTimeout(() => {
+    if (!gateway.isAuthenticated(id)) ws.close(1008, "authentication timeout");
+  }, HELLO_TIMEOUT_MS);
+
+  ws.on("message", (raw, isBinary) => {
+    if (isBinary) {
+      ws.close(1003, "text frames only");
+      return;
+    }
+    if (!bucket.take()) {
+      ws.close(1008, "rate limit exceeded");
+      return;
+    }
+    const msg = parseClientMessage(raw.toString());
+    if (!msg) {
+      socket.send({ t: "error", code: "bad_message", message: "could not parse message" });
+      return;
+    }
+    gateway.message(id, msg).catch((e) => console.error("[ws] message handling failed", e));
+  });
+
+  ws.on("close", () => {
+    clearTimeout(helloTimer);
+    gateway.disconnect(id);
+    openConnections--;
+    const n = (connectionsPerIp.get(ip) ?? 1) - 1;
+    if (n <= 0) connectionsPerIp.delete(ip);
+    else connectionsPerIp.set(ip, n);
+  });
+});
+
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (answeredPing.get(ws) === false) {
+      ws.terminate();
+      continue;
+    }
+    answeredPing.set(ws, false);
+    ws.ping();
+  }
+}, HEARTBEAT_MS);
+const simulation = setInterval(() => gateway.tick(), 250);
+wss.on("close", () => {
+  clearInterval(heartbeat);
+  clearInterval(simulation);
+});
+
+http.listen(PORT, () => {
+  console.log(`[server] Tetris Studio gateway listening on :${PORT}`);
+});
+
+// ---- Metrics (internal port only) ----------------------------------------------
+
+createServer((req, res) => {
   if (req.method === "GET" && req.url === "/metrics") {
     metrics.set("tetris_matches_active", gateway.matchCount());
     metrics.set("tetris_players_online", gateway.playerCount());
@@ -70,163 +281,8 @@ const http = createServer((req, res) => {
     res.end(metrics.render());
     return;
   }
-
-  // Client telemetry ingest (validated against an event allowlist).
-  if (req.method === "POST" && req.url === "/telemetry") {
-    void (async () => {
-      try {
-        const { event, accountId, payload } = JSON.parse(await readBody(req));
-        const out = await recordEvent(db, { event, accountId, payload });
-        res.writeHead(out.ok ? 202 : 422, { "content-type": "application/json" });
-        res.end(JSON.stringify(out));
-      } catch {
-        res.writeHead(400);
-        res.end();
-      }
-    })();
-    return;
-  }
-
-  // Anti-cheat replay submission: re-simulated server-side before storage.
-  if (req.method === "POST" && req.url === "/replay") {
-    void (async () => {
-      try {
-        const body = await readBody(req);
-        const input = JSON.parse(body);
-        const out = await submitReplay(db, input);
-        metrics.inc("tetris_replays_submitted_total");
-        if (!out.accepted) metrics.inc("tetris_replays_rejected_total");
-        res.writeHead(out.accepted ? 200 : 422, { "content-type": "application/json" });
-        res.end(JSON.stringify(out));
-      } catch {
-        res.writeHead(400, { "content-type": "application/json" });
-        res.end(JSON.stringify({ accepted: false, reason: "bad_request" }));
-      }
-    })();
-    return;
-  }
-
-  if (req.method === "POST" && req.url === "/auth/register") {
-    void (async () => {
-      try {
-        const { email, username, password } = JSON.parse(await readBody(req));
-        const out = await registerAccount(db, scryptHasher, { id: randomUUID(), email, username, password });
-        res.writeHead(out.ok ? 201 : 422, { "content-type": "application/json" });
-        res.end(JSON.stringify(out));
-      } catch {
-        res.writeHead(400);
-        res.end();
-      }
-    })();
-    return;
-  }
-
-  if (req.method === "POST" && req.url === "/auth/login") {
-    void (async () => {
-      try {
-        const { email, password } = JSON.parse(await readBody(req));
-        const out = await login(db, scryptHasher, email, password);
-        res.writeHead(out.ok ? 200 : 401, { "content-type": "application/json" });
-        res.end(JSON.stringify(out));
-      } catch {
-        res.writeHead(400);
-        res.end();
-      }
-    })();
-    return;
-  }
-
-  const profileMatch = req.method === "GET" && req.url?.match(/^\/profile\/([\w-]+)$/);
-  if (profileMatch) {
-    void (async () => {
-      const profile = await db.getProfile(profileMatch[1]);
-      if (!profile) {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(profile));
-    })();
-    return;
-  }
-
-  const saveMatch = req.url?.match(/^\/save\/([\w-]+)$/);
-  if (saveMatch && (req.method === "GET" || req.method === "POST")) {
-    void (async () => {
-      const accountId = saveMatch[1];
-      if (req.method === "GET") {
-        const save = await loadSave(db, accountId);
-        res.writeHead(save ? 200 : 404, { "content-type": "application/json" });
-        res.end(save ? JSON.stringify(save) : "");
-        return;
-      }
-      try {
-        const incoming = JSON.parse(await readBody(req));
-        const out = await syncSave(db, accountId, incoming);
-        res.writeHead(out.ok ? 200 : 422, { "content-type": "application/json" });
-        res.end(JSON.stringify(out));
-      } catch {
-        res.writeHead(400);
-        res.end();
-      }
-    })();
-    return;
-  }
-
-  if (req.method === "GET" && req.url?.startsWith("/leaderboard")) {
-    void (async () => {
-      const season = currentSeason();
-      const entries = await db.topRankings(season, 100);
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ season, entries }));
-    })();
-    return;
-  }
-
-  const replayMatch = req.method === "GET" && req.url?.match(/^\/replay\/([\w-]+)$/);
-  if (replayMatch) {
-    void (async () => {
-      const replay = await db.getReplay(replayMatch[1]);
-      if (!replay) {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify(replay));
-    })();
-    return;
-  }
-
   res.writeHead(404);
   res.end();
-});
-
-const wss = new WebSocketServer({ server: http });
-let nextId = 1;
-
-wss.on("connection", (ws: WebSocket) => {
-  const id = `p${nextId++}`;
-  const socket: Socket = {
-    id,
-    send: (msg: ServerMessage) => ws.send(JSON.stringify(msg)),
-    close: () => ws.close(),
-  };
-  gateway.connect(socket);
-
-  ws.on("message", (raw) => {
-    const msg = parseClientMessage(raw.toString());
-    if (!msg) {
-      socket.send({ t: "error", code: "bad_message", message: "could not parse message" });
-      return;
-    }
-    gateway.message(id, msg);
-  });
-
-  ws.on("close", () => gateway.disconnect(id));
-});
-
-http.listen(PORT, () => {
-  console.log(`[server] Tetris Studio gateway listening on :${PORT}`);
+}).listen(METRICS_PORT, METRICS_HOST, () => {
+  console.log(`[server] metrics on ${METRICS_HOST}:${METRICS_PORT}/metrics`);
 });
