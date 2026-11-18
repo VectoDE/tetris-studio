@@ -28,40 +28,22 @@ described below.
 
 ## 2. Branch & CI/CD strategy (in place now)
 
-Three long-lived branches:
-
-| Branch | Purpose | Automation |
-| --- | --- | --- |
-| `development` | Integration branch for ongoing work | CI test gate on every push/PR |
-| `testing` | Pre-production; **everything** is tested here | Full suite; on green it auto-opens/auto-merges a PR to `main` |
-| `main` | **Live / production** | Release pipeline (web build now; launcher + stores + updates later) |
-
-**Strict promotion flow (mandatory):** `feature/* → development → testing → main`, after which
-the **release pipeline** (`release.yml`) runs on `main`. `release` is a pipeline stage, not a
-branch. Nothing is committed directly to `testing` or `main`; code only *earns* its way up by passing
-the gate at each stage. Direct pushes to `main` were used **once** to seed the empty repo and
-for the CI hotfix that made the workflows parseable — from now on every change follows the
-flow above. See [`docs/BRANCHING.md`](docs/BRANCHING.md) for the exact rules and the
-branch-protection settings the maintainer must enable.
+One long-lived branch: **`main`**. Work happens on short-lived topic branches
+(`feature/*`, `fix/*`, `ci/*`) that reach `main` through a reviewed pull request
+with green CI. Releases are tags `vX.Y.Z` on `main`. The former `development`
+and `testing` branches and the auto-promotion workflow were retired in the
+consolidation pull request. See [`docs/BRANCHING.md`](docs/BRANCHING.md) for the
+rules and the branch-protection settings the owner must enable.
 
 Workflows (`.github/workflows/`):
 
-- **`ci.yml`** — lint, typecheck, unit tests, build. Runs on all PRs and on
-  `main`/`testing`/`development`.
-- **`promote-testing.yml`** — on push to `testing`: run the full suite, and if green, open (or
-  update) a promotion PR to `main` and enable auto-merge. A successful test run promotes to
-  production automatically.
-- **`release.yml`** — on push to `main`: build & publish the web artifact today; gated jobs
-  (`desktop-launcher`, `store-publish`) are scaffolded and switch on via repo variables once
-  signing certs/store credentials are configured.
-
-**Manual one-time setup the maintainer should do** (documented here so nothing is silently
-assumed):
-
-1. Branch protection on `main` and `testing`: require the `CI / verify` check to pass; require
-   PRs (no direct pushes).
-2. Enable **Allow auto-merge** in repo settings (so `promote-testing.yml` can auto-merge).
-3. Add secrets/variables when their phase arrives (see §10).
+- **`ci.yml`** — lint, typecheck, unit tests, build, server typecheck, `npm audit`,
+  actionlint/zizmor/hadolint. Runs on PRs into `main` and on pushes to `main`,
+  GitHub-hosted runners only.
+- **`release.yml`** — on a `vX.Y.Z` tag that points at `main`: build the web
+  bundle, publish a GitHub release; gated jobs (`desktop-launcher`, store
+  uploads) switch on via repo variables once signing certs/store credentials
+  are configured.
 
 ---
 
@@ -174,7 +156,7 @@ highscores. Vitest engine tests. CI + branch automation. *(Shipped — see `READ
 1. Launcher checks an update feed (version manifest) on start and periodically.
 2. If a newer build exists, download a **delta patch**, verify signature + checksum.
 3. Apply atomically with rollback on failure; never corrupt an installed game.
-4. Channels: `stable` (from `main`) and optional `beta` (from `testing`).
+4. Channels: `stable` (tags on `main`) and optional `beta` (pre-release tags on `main`).
 5. The same launcher installs and launches the game across Windows/Linux/Steam Deck.
 
 ## 7. Achievements — required behavior
@@ -264,4 +246,4 @@ locally / IaC in the cloud (§9).
 ---
 
 *This document evolves with the project. Each phase updates the relevant sections and ships
-through `feature/* → development → testing → main`.*
+through a reviewed pull request into `main`.*

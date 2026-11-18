@@ -1,69 +1,48 @@
-# Branching, promotion & release flow
+# Branching and release flow
 
-This repo uses a strict, gated promotion pipeline. Code only reaches production by
-**earning its way up** one stage at a time — never by a direct push.
+`main` is the only long-lived branch. Everything else is a short-lived topic
+branch that ends in a pull request into `main`.
 
 ```
-feature/*  ──PR──▶  development  ──PR──▶  testing  ──auto──▶  main
-   you           CI gate        CI gate     full suite      prod
-                                            green ⇒ auto-PR    │
-                                                               ▼
-                                                        release pipeline
-                                                     (release.yml on main:
-                                                      web + later launcher/stores)
+feature/* | fix/* | ci/*  ──PR──▶  main  ──tag vX.Y.Z──▶  release.yml
+                       CI gate              (web build, GitHub release,
+                                             gated launcher/store jobs)
 ```
 
-`release` is a **pipeline stage** that runs on `main` (via `release.yml`), not a branch.
-
-## The three long-lived branches
-
-| Branch | Role | How code arrives |
-| --- | --- | --- |
-| `development` | Integration branch for ongoing work | PR from a `feature/*` branch, CI green |
-| `testing` | Pre-production; **everything** is tested here | PR from `development`, full suite green |
-| `main` | **Live / production** | Auto-promotion PR from `testing` when green |
-
-> History note: direct pushes to `main` were used **only** to seed the empty repo and to apply
-> the CI hotfix that made the workflow files parseable. From now on, all three branches move
-> exclusively through the flow above.
+The former `development` and `testing` branches and the `promote-testing.yml`
+auto-promotion workflow were retired: their content was merged into `main`
+(see the consolidation pull request), and auto-merging into production
+without review is no longer possible.
 
 ## Day-to-day workflow
 
-1. Branch off `development`: `git checkout -b feature/<short-name> development`.
-2. Open a PR into `development`. CI (`ci.yml`) runs lint + typecheck + tests + build.
-3. When `development` is ready for a release candidate, open a PR `development → testing`.
-4. On push to `testing`, `promote-testing.yml` runs the **full suite**; if green it opens (or
-   updates) a `testing → main` PR and enables auto-merge — a green test run promotes to
-   production with no manual step.
-5. On push to `main`, `release.yml` builds and publishes the web artifact (and, once enabled,
-   the desktop launcher installers + store submissions + auto-update feed).
+1. Branch off `main`: `git switch -c feature/<short-name> main`.
+2. Open a pull request into `main`. `ci.yml` runs lint, typecheck, tests, build,
+   the server typecheck, `npm audit` and the workflow/Dockerfile linters
+   (actionlint, zizmor, hadolint) on GitHub-hosted runners.
+3. Merge after review once all checks are green.
 
-## Required repository settings (maintainer / owner)
+## Releases
 
-These cannot be set by the automation — the repo **owner** must configure them once:
+1. Make sure `main` is green.
+2. Create a signed tag on a commit of `main`: `git tag -s v1.2.3 -m "v1.2.3"`
+   and push it.
+3. `release.yml` checks that the tag points at `main`, builds the web bundle on
+   the self-hosted runner, publishes a GitHub release with the bundle and its
+   SHA-256 sum and, once enabled, builds the launcher and runs the store jobs.
 
-1. **Enable GitHub Actions.** Settings → Actions → General → *Allow all actions and reusable
-   workflows*. (If Actions runs fail instantly with `startup_failure`/`BuildFailed`, this is the
-   cause — also check billing/spending-limit and account email verification.)
-2. **Branch protection on `main`:**
-   - Require a pull request before merging.
-   - Require status check **`CI / verify`** to pass.
-   - Require branches to be up to date before merging.
-   - Do **not** allow direct pushes / force-pushes.
-3. **Branch protection on `testing`:** require the **`CI / verify`** check (the promotion job
-   needs a green suite before it opens the PR to `main`).
-4. **Allow auto-merge** (Settings → General → Pull Requests) so `promote-testing.yml` can
-   auto-merge the promotion PR once checks pass.
+## Required repository settings (owner)
 
-## CI/CD workflows
+1. **Ruleset / branch protection on `main`:** pull request required, at least
+   one approval, required checks `CI / Lint, typecheck, test, build (web)`,
+   `CI / Typecheck (multiplayer server)`, `CI / Dependency audit` and
+   `CI / Lint workflows and Dockerfile (actionlint, zizmor, hadolint)`, no
+   force pushes, no deletions.
+2. **Tag protection** for `v*` so only maintainers can create release tags.
+3. **Environment `store-publish`** with required reviewers before enabling any
+   store upload.
+4. **Actions:** keep the default `GITHUB_TOKEN` permission at read-only; the
+   workflows request write access per job only where needed.
 
-- `.github/workflows/ci.yml` — test gate on every PR and on pushes to
-  `main`/`testing`/`development`.
-- `.github/workflows/promote-testing.yml` — on push to `testing`: full suite → auto-PR +
-  auto-merge to `main`.
-- `.github/workflows/release.yml` — on push to `main`: web build/publish now; gated
-  `desktop-launcher` and `store-publish` jobs switch on via repo variables
-  (`ENABLE_DESKTOP_BUILDS`, `ENABLE_STORE_PUBLISH`) once signing/store secrets exist.
-
-See [`../ROADMAP.md`](../ROADMAP.md) for the full product plan, the MySQL persistence schema
-(§11), and the multiplayer server architecture (§12).
+See [`../ROADMAP.md`](../ROADMAP.md) for the product plan and
+[`PUBLISHING.md`](PUBLISHING.md) for launcher and store setup.

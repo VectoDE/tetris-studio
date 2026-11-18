@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # UplyTech ARC scale set used by the release workflow (push/tag only).
+  labels:
+    - vectode
