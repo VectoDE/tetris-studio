@@ -25,6 +25,10 @@ ENV NODE_ENV=production \
     PORT=8080 \
     METRICS_PORT=9464
 WORKDIR /app/server
+# The runtime only runs `node`: drop npm, npx and corepack shipped with the base
+# image (less attack surface; their bundled dependencies carry CVEs that never
+# run here, e.g. undici and brace-expansion inside npm).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack       /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm /usr/local/bin/pnpx
 # Application files stay root-owned and read-only for the runtime user.
 COPY --from=deps /app/server/node_modules ./node_modules
 COPY server/package.json ./

@@ -146,6 +146,8 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401
           # Runs as the unprivileged user from the image.
           test "$(docker exec gateway id -u)" = 1000
+          # No package manager in the runtime image.
+          ! docker exec gateway sh -c 'command -v npm || command -v npx || command -v corepack' 
           echo "smoke test passed"
       - name: Gateway logs
         if: always()
