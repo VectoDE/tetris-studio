@@ -4,11 +4,12 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { Gateway, type Socket } from "../../src/net/gateway";
 import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, type ServerMessage } from "../../src/net/protocol";
 import { InMemoryDatabase, type Database } from "../../src/server/db";
-import { applyRankedResult } from "../../src/server/rankingService";
+import { recordMatchResult } from "../../src/server/rankingService";
 import { currentSeason } from "../../src/competitive/season";
-import { authenticate, type TokenCrypto } from "../../src/server/sessionService";
+import { authenticateSession, purgeExpiredSessions, type TokenCrypto } from "../../src/server/sessionService";
 import { bodyLimitFor, createApi } from "../../src/server/httpApi";
 import { TokenBucket } from "../../src/server/rateLimit";
+import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { scryptHasher } from "./scryptHasher";
 
@@ -16,8 +17,12 @@ const PORT = Number(process.env.PORT ?? 8080);
 /** Prometheus scrape port. Kept off the public port; do not publish it. */
 const METRICS_PORT = Number(process.env.METRICS_PORT ?? 9464);
 const METRICS_HOST = process.env.METRICS_HOST ?? "127.0.0.1";
-/** Only trust X-Forwarded-For when a reverse proxy in front sets it. */
-const TRUST_PROXY = process.env.TRUST_PROXY === "1";
+/**
+ * Number of reverse proxies in front of the gateway that append to
+ * X-Forwarded-For (0 = header ignored). See server/README.md.
+ */
+const TRUST_PROXY_HOPS = parseTrustProxy(process.env.TRUST_PROXY);
+const SESSION_PURGE_MS = 60 * 60_000;
 /** Browser origins allowed to open a WebSocket. Clients without Origin (native) are allowed. */
 const ALLOWED_ORIGINS = new Set(
   (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost")
@@ -37,9 +42,11 @@ process.on("unhandledRejection", (reason) => {
 
 const metrics = createGameMetrics();
 
+const sha256 = async (t: string): Promise<string> => createHash("sha256").update(t).digest("hex");
+
 const tokens: TokenCrypto = {
   randomToken: () => randomBytes(32).toString("hex"),
-  hashToken: async (t) => createHash("sha256").update(t).digest("hex"),
+  hashToken: sha256,
 };
 
 /** Wire MySQL when configured; otherwise fall back to in-memory for local dev. */
@@ -60,25 +67,14 @@ async function createDatabase(): Promise<Database> {
 const db = await createDatabase();
 
 const gateway = new Gateway({
-  authenticate: (token) => authenticate(db, tokens, token, Date.now()),
+  authenticate: (token) => authenticateSession(db, tokens, token, Date.now()),
   loadRating: async (accountId) => (await db.getRanking(accountId, currentSeason()))?.rating ?? 1000,
   onResult: (r) => {
-    void (async () => {
-      await db.saveMatch({
-        id: r.matchId,
-        mode: r.kind,
-        seed: r.seed,
-        startedAt: r.startedAt,
-        endedAt: r.endedAt,
-        winnerId: r.winnerId,
-        playerIds: r.playerIds,
-      });
-      // Persist ELO only for ranked 1v1 results with a decisive winner.
-      if (r.kind !== "ranked" || !r.winnerId || r.playerIds.length !== 2) return;
-      const loserId = r.playerIds.find((id) => id !== r.winnerId);
-      if (!loserId) return;
-      await applyRankedResult(db, currentSeason(), r.winnerId, loserId);
-    })().catch((e) => console.error("[match] failed to persist result", e));
+    // Stores the match with the server-recorded input digests; ELO only for
+    // results that pass the anti-farming rules (rankingService.rankedEligibility).
+    recordMatchResult(db, r, { season: currentSeason(), digest: sha256 }).catch((e) =>
+      console.error("[match] failed to persist result", e),
+    );
   },
 });
 
@@ -86,23 +82,33 @@ const api = createApi({
   db,
   hasher: scryptHasher,
   tokens,
+  digest: sha256,
   newId: () => randomUUID(),
   onReplay: (accepted) => {
     metrics.inc("tetris_replays_submitted_total");
     if (!accepted) metrics.inc("tetris_replays_rejected_total");
   },
+  // Logout / "sign out everywhere" / session cap also drop open WebSockets.
+  onSessionsRevoked: ({ sessionIds, accountId }) => {
+    if (accountId) gateway.revokeAccount(accountId);
+    if (sessionIds?.length) gateway.revokeSessions(sessionIds);
+  },
 });
 
+/** Client address (proxy-aware per TRUST_PROXY); not yet grouped for limits. */
 function clientIp(req: IncomingMessage): string {
-  if (TRUST_PROXY) {
-    const xff = req.headers["x-forwarded-for"];
-    const value = Array.isArray(xff) ? xff[xff.length - 1] : xff;
-    // Rightmost entry is the one appended by our own proxy.
-    const last = value?.split(",").pop()?.trim();
-    if (last) return last;
-  }
-  return req.socket.remoteAddress ?? "unknown";
+  return clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUST_PROXY_HOPS);
 }
+
+// Expired sessions are rejected on use anyway; this keeps the table small.
+const purgeSessions = () =>
+  purgeExpiredSessions(db, Date.now())
+    .then((n) => {
+      if (n > 0) console.log(`[sessions] purged ${n} expired session(s)`);
+    })
+    .catch((e) => console.error("[sessions] purge failed", e));
+void purgeSessions();
+setInterval(purgeSessions, SESSION_PURGE_MS).unref();
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -193,7 +199,7 @@ const wss = new WebSocketServer({
   verifyClient: (info, done) => {
     const origin = info.origin || info.req.headers.origin;
     if (origin && !ALLOWED_ORIGINS.has(origin)) return done(false, 403, "origin not allowed");
-    const ip = clientIp(info.req);
+    const ip = rateLimitKey(clientIp(info.req));
     if (openConnections >= MAX_CONNECTIONS) return done(false, 503, "server full");
     if ((connectionsPerIp.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return done(false, 429, "too many connections");
     done(true);
@@ -201,7 +207,8 @@ const wss = new WebSocketServer({
 });
 
 wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
-  const ip = clientIp(req);
+  // Connection caps per IPv4 address / IPv6 /64.
+  const ip = rateLimitKey(clientIp(req));
   openConnections++;
   connectionsPerIp.set(ip, (connectionsPerIp.get(ip) ?? 0) + 1);
 

@@ -6,11 +6,13 @@ import { defaultInventory } from "../progression/cosmetics";
 import { emptyCareer, type PlayerSave } from "../progression/cloudSave";
 import { ReplayRecorder, serializeReplay, simulateReplay } from "../replay/replay";
 import { RANKED_RULES } from "./replayService";
+import { OverloadedError } from "./concurrency";
 
-function setup() {
+function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
   const db = new InMemoryDatabase();
   let n = 0;
   let t = 1_000_000;
+  const revocations: Array<{ sessionIds?: string[]; accountId?: string }> = [];
   const api = createApi({
     db,
     hasher: fakeHasher(),
@@ -18,13 +20,15 @@ function setup() {
     newId: () => `id${++n}`,
     now: () => t,
     log: () => undefined,
+    onSessionsRevoked: (e) => revocations.push(e),
+    ...extra,
   });
   const call = (r: Partial<ApiRequest> & { method: string; path: string }) =>
     api({ headers: {}, body: "", ip: "1.2.3.4", ...r });
   const advance = (ms: number) => {
     t += ms;
   };
-  return { db, api, call, advance };
+  return { db, api, call, advance, revocations };
 }
 
 async function registerAndLogin(call: ReturnType<typeof setup>["call"], email: string, username: string) {
@@ -73,14 +77,73 @@ describe("httpApi: authentication", () => {
     expect(again).toEqual({ status: 202, body: { ok: true }, headers: undefined });
   });
 
-  it("rate-limits login attempts per e-mail", async () => {
+  it("backs off failed logins per (e-mail, client network)", async () => {
+    const { call, advance } = setup();
+    await registerAndLogin(call, "a@b.com", "alice");
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      statuses.push((await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "guess" + i }) })).status);
+    }
+    // 3 free failures, the 4th is counted, then the backoff applies.
+    expect(statuses).toEqual([401, 401, 401, 401, 429, 429]);
+    advance(1000);
+    expect((await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "guess" }) })).status).toBe(401);
+    // The wait doubles after every further failure.
+    const next = await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "guess" }) });
+    expect(next.status).toBe(429);
+    expect(next.headers?.["retry-after"]).toBe("2");
+  });
+
+  it("an attacker elsewhere cannot lock the owner out (B3)", async () => {
     const { call } = setup();
     await registerAndLogin(call, "a@b.com", "alice");
-    let last = 0;
-    for (let i = 0; i < 6; i++) {
-      last = (await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "guess" + i }) })).status;
+    for (let i = 0; i < 10; i++) {
+      await call({ method: "POST", path: "/auth/login", ip: "6.6.6.6", body: JSON.stringify({ email: "a@b.com", password: "x" + i }) });
     }
-    expect(last).toBe(429);
+    const owner = await call({ method: "POST", path: "/auth/login", ip: "203.0.113.9", body: JSON.stringify({ email: "a@b.com", password: "supersecret" }) });
+    expect(owner.status).toBe(200);
+  });
+
+  it("successful logins do not count towards the backoff", async () => {
+    const { call } = setup();
+    await registerAndLogin(call, "a@b.com", "alice");
+    for (let i = 0; i < 10; i++) {
+      const r = await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "supersecret" }) });
+      expect(r.status).toBe(200);
+    }
+  });
+
+  it("treats a whole IPv6 /64 as one client for rate limits (B4)", async () => {
+    const { call } = setup();
+    const statuses: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const r = await call({
+        method: "POST",
+        path: "/auth/register",
+        ip: `2001:db8:1:2::${(i + 1).toString(16)}`,
+        body: JSON.stringify({ email: `v6${i}@b.com`, username: `vsix${i}`, password: "supersecret" }),
+      });
+      statuses.push(r.status);
+    }
+    expect(statuses[5]).toBe(429);
+    const otherNet = await call({
+      method: "POST",
+      path: "/auth/register",
+      ip: "2001:db8:1:3::1",
+      body: JSON.stringify({ email: "v6x@b.com", username: "vsixx", password: "supersecret" }),
+    });
+    expect(otherNet.status).toBe(202);
+  });
+
+  it("answers 503 instead of queueing when password hashing is overloaded (B6)", async () => {
+    const hasher = fakeHasher();
+    hasher.verify = async () => {
+      throw new OverloadedError("password hashing");
+    };
+    const { call } = setup({ hasher });
+    const r = await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "whatever1" }) });
+    expect(r.status).toBe(503);
+    expect(r.headers?.["retry-after"]).toBe("1");
   });
 
   it("rate-limits registrations per IP", async () => {
@@ -98,11 +161,27 @@ describe("httpApi: authentication", () => {
     expect(statuses[5]).toBe(429);
   });
 
-  it("logout revokes the token", async () => {
-    const { call } = setup();
+  it("logout revokes the token and asks the runtime to drop its sockets", async () => {
+    const { call, revocations } = setup();
     const a = await registerAndLogin(call, "a@b.com", "alice");
     expect((await call({ method: "POST", path: "/auth/logout", headers: a.auth })).status).toBe(204);
     expect((await call({ method: "GET", path: "/save", headers: a.auth })).status).toBe(401);
+    expect(revocations).toEqual([{ sessionIds: [await testTokens.hashToken(a.auth.authorization.slice(7))] }]);
+  });
+
+  it("logout-all signs the account out everywhere (B5)", async () => {
+    const { call, revocations } = setup();
+    const a = await registerAndLogin(call, "a@b.com", "alice");
+    const second = await call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "supersecret" }) });
+    const secondAuth = { authorization: `Bearer ${(second.body as { token: string }).token}` };
+    const bob = await registerAndLogin(call, "b@b.com", "bobby");
+    expect((await call({ method: "POST", path: "/auth/logout-all" })).status).toBe(401);
+    expect((await call({ method: "POST", path: "/auth/logout-all", headers: a.auth })).status).toBe(204);
+    expect((await call({ method: "GET", path: "/save", headers: a.auth })).status).toBe(401);
+    expect((await call({ method: "GET", path: "/save", headers: secondAuth })).status).toBe(401);
+    expect((await call({ method: "GET", path: "/save", headers: bob.auth })).status).toBe(404);
+    expect(revocations.at(-1)).toMatchObject({ accountId: a.accountId });
+    expect(revocations.at(-1)?.sessionIds).toHaveLength(2);
   });
 });
 
@@ -156,6 +235,15 @@ describe("httpApi: replays", () => {
     expect(ok.status).toBe(200);
     const stored = await db.getReplay("id2");
     expect(stored?.accountId).toBe(alice.accountId);
+  });
+
+  it("accepts one replay per match and account, then 409 (B1)", async () => {
+    const { call, db } = setup();
+    const alice = await registerAndLogin(call, "a@b.com", "alice");
+    await db.saveMatch({ id: "m9", mode: "ranked", seed: 9, startedAt: 0, endedAt: 1, winnerId: null, playerIds: [alice.accountId, "x"] });
+    const body = JSON.stringify({ matchId: "m9", ...replayFor(9) });
+    expect((await call({ method: "POST", path: "/replay", headers: alice.auth, body })).status).toBe(200);
+    expect((await call({ method: "POST", path: "/replay", headers: alice.auth, body })).status).toBe(409);
   });
 
   it("rejects replays for matches the account did not play", async () => {

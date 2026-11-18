@@ -1,10 +1,19 @@
 import type { Database } from "./db";
 import { login, registerAccount, type Hasher } from "./accountService";
-import { authenticate, bearerToken, issueSession, revokeSession, type TokenCrypto } from "./sessionService";
+import {
+  authenticate,
+  bearerToken,
+  issueSession,
+  revokeAllSessions,
+  revokeSession,
+  type TokenCrypto,
+} from "./sessionService";
 import { loadSave, syncSave, MAX_SAVE_BYTES } from "./saveService";
-import { submitReplay } from "./replayService";
+import { createReplayGuard, submitReplay, type ReplayGuard } from "./replayService";
 import { recordEvent } from "./telemetryService";
-import { RateLimiter } from "./rateLimit";
+import { FailureBackoff, RateLimiter } from "./rateLimit";
+import { OverloadedError } from "./concurrency";
+import { rateLimitKey } from "./clientAddress";
 import { currentSeason } from "../competitive/season";
 import { MAX_REPLAY_BYTES } from "../replay/replay";
 
@@ -18,7 +27,7 @@ export interface ApiRequest {
   path: string;
   headers: Record<string, string | undefined>;
   body: string;
-  /** Client address as determined by the adapter (proxy-aware if configured). */
+  /** Client address as determined by the adapter (proxy-aware if configured). IPv6 is grouped per /64 here. */
   ip: string;
 }
 
@@ -35,6 +44,11 @@ export interface ApiDeps {
   newId: () => string;
   now?: () => number;
   onReplay?: (accepted: boolean) => void;
+  /** Called after sessions were revoked (logout, logout-all, session cap), e.g. to close WebSockets. */
+  onSessionsRevoked?: (e: { sessionIds?: string[]; accountId?: string }) => void;
+  /** SHA-256 hex; defaults to `tokens.hashToken` (also SHA-256). */
+  digest?: (text: string) => Promise<string>;
+  replayGuard?: ReplayGuard;
   log?: (msg: string, err?: unknown) => void;
 }
 
@@ -47,6 +61,7 @@ export function bodyLimitFor(method: string, path: string): number {
     case "/auth/register":
     case "/auth/login":
     case "/auth/logout":
+    case "/auth/logout-all":
       return 4 * KB;
     case "/telemetry":
       return 8 * KB;
@@ -59,10 +74,9 @@ export function bodyLimitFor(method: string, path: string): number {
   }
 }
 
-/** Rate-limit rules: [limit, window ms]. */
+/** Rate-limit rules: [limit, window ms]. Per-IP keys group IPv6 by /64. */
 const RULES = {
   loginPerIp: [20, 60_000],
-  loginPerEmail: [5, 15 * 60_000],
   registerPerIp: [5, 60 * 60_000],
   replayPerAccount: [30, 60_000],
   savePerAccount: [60, 60_000],
@@ -74,6 +88,14 @@ const json = (status: number, body: unknown, headers?: Record<string, string>): 
 const tooMany = (retryAfterMs: number): ApiResponse =>
   json(429, { ok: false, reason: "rate_limited" }, { "retry-after": String(Math.max(1, Math.ceil(retryAfterMs / 1000))) });
 const unauthorized = (): ApiResponse => json(401, { ok: false, reason: "unauthorized" }, { "www-authenticate": "Bearer" });
+const busy = (): ApiResponse => json(503, { ok: false, reason: "busy" }, { "retry-after": "1" });
+
+/**
+ * Failed logins per (e-mail, client network): 3 free attempts, then 1 s, 2 s,
+ * 4 s ... up to 15 min. Only failures count, and the key includes the client
+ * network, so nobody can lock the owner out from somewhere else.
+ */
+export const LOGIN_BACKOFF = { freeFailures: 3, baseDelayMs: 1000, maxDelayMs: 15 * 60_000, forgetAfterMs: 60 * 60_000 };
 
 function parseJson(body: string): Record<string, unknown> | null {
   try {
@@ -91,6 +113,18 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     Object.entries(RULES).map(([k, [limit, windowMs]]) => [k, new RateLimiter({ limit, windowMs }, now)]),
   ) as Record<keyof typeof RULES, RateLimiter>;
 
+  const loginBackoff = new FailureBackoff(LOGIN_BACKOFF, now);
+  const replayGuard = deps.replayGuard ?? createReplayGuard();
+  const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
+  const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
+    if (!e.accountId && (!e.sessionIds || e.sessionIds.length === 0)) return;
+    try {
+      deps.onSessionsRevoked?.(e);
+    } catch (err) {
+      log("[api] onSessionsRevoked failed", err);
+    }
+  };
+
   function limited(rule: keyof typeof RULES, key: string): ApiResponse | null {
     const l = limiter[rule];
     return l.hit(key) ? null : tooMany(l.retryAfterMs(key));
@@ -102,11 +136,12 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
 
   async function route(req: ApiRequest): Promise<ApiResponse> {
     const { method, path } = req;
+    const ip = rateLimitKey(req.ip);
 
     if (method === "GET" && path === "/health") return json(200, { ok: true });
 
     if (method === "POST" && path === "/auth/register") {
-      const rl = limited("registerPerIp", req.ip);
+      const rl = limited("registerPerIp", ip);
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
@@ -121,24 +156,38 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     }
 
     if (method === "POST" && path === "/auth/login") {
-      const rl = limited("loginPerIp", req.ip);
+      const rl = limited("loginPerIp", ip);
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
       const emailKey = typeof b.email === "string" ? b.email.normalize("NFKC").trim().toLowerCase().slice(0, 254) : "";
-      const rlEmail = limited("loginPerEmail", emailKey);
-      if (rlEmail) return rlEmail;
+      const backoffKey = emailKey + "|" + ip;
+      const wait = loginBackoff.retryAfterMs(backoffKey);
+      if (wait > 0) return tooMany(wait);
       const out = await login(deps.db, deps.hasher, b.email, b.password);
-      if (!out.ok) return json(401, { ok: false, reason: "invalid_credentials" });
-      limiter.loginPerEmail.reset(emailKey);
+      if (!out.ok) {
+        loginBackoff.fail(backoffKey);
+        return json(401, { ok: false, reason: "invalid_credentials" });
+      }
+      loginBackoff.reset(backoffKey);
       const session = await issueSession(deps.db, deps.tokens, out.accountId, now());
+      revoked({ sessionIds: session.evicted });
       return json(200, { ok: true, accountId: out.accountId, token: session.token, expiresAt: session.expiresAt }, {
         "cache-control": "no-store",
       });
     }
 
     if (method === "POST" && path === "/auth/logout") {
-      await revokeSession(deps.db, deps.tokens, bearerToken(req.headers["authorization"]));
+      const sessionId = await revokeSession(deps.db, deps.tokens, bearerToken(req.headers["authorization"]));
+      if (sessionId) revoked({ sessionIds: [sessionId] });
+      return { status: 204 };
+    }
+
+    if (method === "POST" && path === "/auth/logout-all") {
+      const accountId = await sessionAccount(req);
+      if (!accountId) return unauthorized();
+      const sessionIds = await revokeAllSessions(deps.db, accountId);
+      revoked({ accountId, sessionIds });
       return { status: 204 };
     }
 
@@ -167,20 +216,25 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { accepted: false, reason: "bad_request" });
-      const out = await submitReplay(deps.db, {
-        id: deps.newId(),
-        matchId: b.matchId,
-        accountId,
-        replay: b.replay,
-        claimed: b.claimed,
-      });
+      const out = await submitReplay(
+        deps.db,
+        { id: deps.newId(), matchId: b.matchId, accountId, replay: b.replay, claimed: b.claimed },
+        { guard: replayGuard, digest },
+      );
       deps.onReplay?.(out.accepted);
-      const status = out.accepted ? 200 : out.reason === "not_participant" ? 403 : 422;
+      if (!out.accepted && out.reason === "busy") return busy();
+      const status = out.accepted
+        ? 200
+        : out.reason === "not_participant"
+          ? 403
+          : out.reason === "duplicate"
+            ? 409
+            : 422;
       return json(status, out);
     }
 
     if (method === "POST" && path === "/telemetry") {
-      const rl = limited("telemetryPerIp", req.ip);
+      const rl = limited("telemetryPerIp", ip);
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
@@ -192,7 +246,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
 
     // Public read-only routes.
     if (method === "GET") {
-      const rl = limited("readPerIp", req.ip);
+      const rl = limited("readPerIp", ip);
       if (rl) return rl;
 
       const profile = /^\/profile\/([\w-]{1,36})$/.exec(path);
@@ -221,6 +275,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     try {
       return await route(req);
     } catch (e) {
+      // Password hashing queue full: shed load instead of queueing without bound.
+      if (e instanceof OverloadedError) return busy();
       log(`[api] ${req.method} ${req.path} failed`, e);
       return json(500, { ok: false, reason: "internal_error" });
     }

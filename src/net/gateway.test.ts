@@ -193,3 +193,88 @@ describe("Gateway matches", () => {
     expect(a.ofType("result")[0]).toEqual({ t: "result", winnerId: "alice" });
   });
 });
+
+describe("Gateway: sessions and ranked integrity (B2, B5)", () => {
+  /** Tokens "sess-<account>-<session>[-<expiresAt>]" carry a session id and optional expiry. */
+  const sessionAuth = async (token: string) => {
+    const m = /^sess-(\w+)-(\w+)(?:-(\d+))?$/.exec(token);
+    return m ? { accountId: m[1], sessionId: m[2], expiresAt: m[3] ? Number(m[3]) : undefined } : null;
+  };
+
+  it("logout of one session closes only the socket that used it", async () => {
+    const g = new Gateway({ authenticate: sessionAuth, now: () => 0 });
+    const a = new FakeSocket("sa");
+    const b = new FakeSocket("sb");
+    g.connect(a);
+    g.connect(b);
+    await g.message("sa", { t: "hello", version: PROTOCOL_VERSION, token: "sess-alice-s1" });
+    await g.message("sb", { t: "hello", version: PROTOCOL_VERSION, token: "sess-bob-s2" });
+    expect(g.revokeSessions(["s1"])).toBe(1);
+    expect(a.closed).toBe(true);
+    expect(a.last()).toMatchObject({ t: "error", code: "session_revoked" });
+    expect(b.closed).toBe(false);
+  });
+
+  it("sign-out-everywhere closes every socket of the account", async () => {
+    const g = new Gateway({ authenticate: sessionAuth, now: () => 0 });
+    const a = new FakeSocket("sa");
+    g.connect(a);
+    await g.message("sa", { t: "hello", version: PROTOCOL_VERSION, token: "sess-alice-s1" });
+    expect(g.revokeAccount("alice")).toBe(1);
+    expect(a.closed).toBe(true);
+  });
+
+  it("closes a socket once its session expires", async () => {
+    let t = 0;
+    const g = new Gateway({ authenticate: sessionAuth, now: () => t });
+    const a = new FakeSocket("sa");
+    g.connect(a);
+    await g.message("sa", { t: "hello", version: PROTOCOL_VERSION, token: "sess-alice-s1-5000" });
+    g.tick();
+    expect(a.closed).toBe(false);
+    t = 5000;
+    g.tick();
+    expect(a.closed).toBe(true);
+    expect(a.ofType("error")).toHaveLength(1);
+    g.tick();
+    expect(a.ofType("error")).toHaveLength(1);
+  });
+
+  it("stops pairing the same two accounts in ranked after the rematch limit", async () => {
+    const g = new Gateway({ authenticate, now: () => 0, rankedRematchLimit: { max: 2, windowMs: 60_000 } });
+    const a = new FakeSocket("sa");
+    const b = new FakeSocket("sb");
+    await hello(g, a, "alice");
+    await hello(g, b, "bob");
+    for (let i = 0; i < 2; i++) {
+      await g.message("sa", { t: "queue", kind: "ranked" });
+      await g.message("sb", { t: "queue", kind: "ranked" });
+      expect(g.matchCount()).toBe(1);
+      await g.message("sb", { t: "resign" });
+      expect(g.matchCount()).toBe(0);
+    }
+    await g.message("sa", { t: "queue", kind: "ranked" });
+    await g.message("sb", { t: "queue", kind: "ranked" });
+    expect(g.matchCount()).toBe(0);
+    expect(b.last()).toEqual({ t: "queued", kind: "ranked" });
+    // Casual games between the two are still possible.
+    await g.message("sa", { t: "cancelQueue" });
+    await g.message("sb", { t: "cancelQueue" });
+    await g.message("sa", { t: "queue", kind: "casual" });
+    await g.message("sb", { t: "queue", kind: "casual" });
+    expect(g.matchCount()).toBe(1);
+  });
+
+  it("reports the inputs the server applied per player", async () => {
+    const results: MatchResult[] = [];
+    const g = gateway({ onResult: (r) => results.push(r) });
+    await pair(g);
+    await g.message("sa", { t: "input", seq: 1, frame: 0, action: "left" });
+    await g.message("sa", { t: "input", seq: 2, frame: 0, action: "hardDrop" });
+    // Rejected (runs ahead of the clock): not recorded.
+    await g.message("sa", { t: "input", seq: 3, frame: 100_000, action: "left" });
+    await g.message("sb", { t: "resign" });
+    expect(results[0].inputLogs).toEqual({ alice: "0:left,0:hardDrop", bob: "" });
+    expect(results[0].inputCounts).toEqual({ alice: 2, bob: 0 });
+  });
+});
