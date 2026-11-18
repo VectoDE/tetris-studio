@@ -150,6 +150,46 @@ jobs:
         if: always()
         run: docker logs gateway 2>&1 | tail -100 || true
 
+  image-scan:
+    name: Container image scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Official release binary, verified against this SHA-256 sum before use.
+      TRIVY_VERSION: "0.76.2"
+      TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Trivy (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -sSfL -o trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          tar -xzf trivy.tgz -C bin trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build gateway image
+        run: docker build -f server/Dockerfile -t gateway:scan .
+      - name: Scan gateway image (fails on fixable HIGH/CRITICAL)
+        run: trivy image --no-progress --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 gateway:scan
+      - name: Scan docker-compose images (fails on fixable HIGH/CRITICAL)
+        run: |
+          set -euo pipefail
+          # Every digest-pinned image of the local stack (mysql, prometheus, grafana).
+          mapfile -t images < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*\).*/\1/p' docker-compose.yml)
+          test "${#images[@]}" -gt 0
+          rc=0
+          for img in "${images[@]}"; do
+            echo "::group::$img"
+            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$img" || rc=1
+            echo "::endgroup::"
+          done
+          exit "$rc"
+
   audit:
     name: Dependency audit
     runs-on: ubuntu-latest
