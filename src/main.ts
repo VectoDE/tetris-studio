@@ -75,17 +75,21 @@ function buildThemeButtons(): void {
 function refreshMenuScores(): void {
   const list = el<HTMLElement>("menu-scores");
   const scores = getHighscores(selectedMode);
-  list.innerHTML = "";
+  list.replaceChildren();
   if (scores.length === 0) {
-    list.innerHTML = "<li>No results yet — be the first!</li>";
+    const empty = document.createElement("li");
+    empty.textContent = "No results yet — be the first!";
+    list.appendChild(empty);
     return;
   }
+  // Built with textContent: highscores come from localStorage and are not trusted markup.
   scores.forEach((s) => {
     const li = document.createElement("li");
-    li.innerHTML =
-      selectedMode === "sprint"
-        ? `<b>${formatTime(s.timeMs)}</b> — ${s.lines} lines`
-        : `<b>${s.score.toLocaleString()}</b> — ${s.lines} lines, lvl ${s.level}`;
+    const value = document.createElement("b");
+    value.textContent = selectedMode === "sprint" ? formatTime(Number(s.timeMs)) : Number(s.score).toLocaleString();
+    const detail =
+      selectedMode === "sprint" ? ` — ${Number(s.lines)} lines` : ` — ${Number(s.lines)} lines, lvl ${Number(s.level)}`;
+    li.append(value, document.createTextNode(detail));
     list.appendChild(li);
   });
 }
