@@ -6,17 +6,20 @@
   "description": "Authoritative WebSocket multiplayer gateway + MySQL persistence for Tetris Studio.",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
+    "start": "node --import tsx src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "mysql2": "^3.11.5",
-    "ws": "^8.18.0"
+    "mysql2": "^3.24.6",
+    "ws": "^8.23.0",
+    "tsx": "^4.23.15"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
-    "@types/ws": "^8.5.13",
-    "tsx": "^4.19.2",
-    "typescript": "^5.7.2"
+    "@types/node": "^24.19.2",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
