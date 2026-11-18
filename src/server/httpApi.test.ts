@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { bodyLimitFor, createApi, type ApiRequest } from "./httpApi";
+import { bodyLimitFor, createApi, LOGIN_SOFT_DELAY_MAX_MS, type ApiRequest } from "./httpApi";
 import { fakeHasher, testTokens } from "./testSupport";
 import { defaultInventory } from "../progression/cosmetics";
 import { emptyCareer, type PlayerSave } from "../progression/cloudSave";
@@ -116,8 +116,8 @@ describe("httpApi: authentication", () => {
     expect(out.filter((r) => r.status === 429)).toHaveLength(6);
   });
 
-  it("limits distributed guessing per account, capped at 30 s", async () => {
-    const { call, advance } = setup();
+  it("with a challenge configured, limits distributed guessing per account (cap 30 s)", async () => {
+    const { call, advance } = setup({ verifyChallenge: async () => false });
     await registerAndLogin(call, "a@b.com", "alice");
     const guess = (i: number) =>
       call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
@@ -133,7 +133,88 @@ describe("httpApi: authentication", () => {
     const blocked = await guess(200);
     expect(blocked.status).toBe(429);
     expect(Number(blocked.headers?.["retry-after"])).toBeLessThanOrEqual(30);
-    expect(blocked.body).not.toHaveProperty("challenge");
+    expect(blocked.body).toMatchObject({ challenge: "required" });
+  });
+
+  const distributedGuesses = async (call: ReturnType<typeof setup>["call"], n: number, from = 1) => {
+    for (let i = from; i < from + n; i++) {
+      await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
+    }
+  };
+
+  it("without a challenge the account is never blocked, only slowed down (capped)", async () => {
+    const delays: number[] = [];
+    const { call, advance } = setup({ sleep: async (ms) => void delays.push(ms) });
+    await registerAndLogin(call, "a@b.com", "alice");
+    await distributedGuesses(call, 21);
+    for (let i = 0; i < 8; i++) {
+      advance(30_000);
+      await distributedGuesses(call, 1, 100 + i);
+    }
+    const owner = await call({ method: "POST", path: "/auth/login", ip: "203.0.113.9", body: JSON.stringify({ email: "a@b.com", password: "supersecret" }) });
+    expect(owner.status).toBe(200);
+    expect(delays.length).toBeGreaterThan(0);
+    expect(Math.max(...delays)).toBeLessThanOrEqual(LOGIN_SOFT_DELAY_MAX_MS);
+  });
+
+  it("networks and devices that logged in before skip the account limit", async () => {
+    const { call } = setup({ verifyChallenge: async () => false });
+    await registerAndLogin(call, "a@b.com", "alice"); // from 1.2.3.4
+    const device = "dev_" + "x".repeat(28);
+    const fromDevice = await call({
+      method: "POST",
+      path: "/auth/login",
+      ip: "192.0.2.50",
+      body: JSON.stringify({ email: "a@b.com", password: "supersecret", deviceId: device }),
+    });
+    expect(fromDevice.status).toBe(200);
+    await distributedGuesses(call, 25);
+    const login = (ip: string, extra: Record<string, string> = {}) =>
+      call({ method: "POST", path: "/auth/login", ip, body: JSON.stringify({ email: "a@b.com", password: "supersecret", ...extra }) });
+    expect((await login("203.0.113.9")).status).toBe(429); // unknown network
+    expect((await login("1.2.3.4")).status).toBe(200); // known network
+    expect((await login("203.0.113.10", { deviceId: device })).status).toBe(200); // known device
+  });
+
+  it("attempts while the account is throttled do not restart its window", async () => {
+    const { call, advance } = setup({ verifyChallenge: async () => false });
+    await registerAndLogin(call, "a@b.com", "alice");
+    await distributedGuesses(call, 21); // 21 counted -> 1 s throttle
+    const retryAfter = async (i: number) =>
+      (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "x" }) }))
+        .status;
+    expect(await retryAfter(50)).toBe(429);
+    advance(500);
+    expect(await retryAfter(51)).toBe(429);
+    advance(500);
+    // The window started at the 21st failure, not at the throttled attempts.
+    expect(await retryAfter(52)).toBe(401);
+  });
+
+  it("only networks that are not throttled themselves count towards the account", async () => {
+    const { call } = setup({ verifyChallenge: async () => false });
+    await registerAndLogin(call, "a@b.com", "alice");
+    // One network hammers: only its 4 unthrottled attempts count.
+    for (let i = 0; i < 10; i++) {
+      await call({ method: "POST", path: "/auth/login", ip: "6.6.6.6", body: JSON.stringify({ email: "a@b.com", password: "h" + i }) });
+    }
+    // 4 + 17 = 21 counted: had the 6 throttled attempts counted, the last ones would be 429.
+    const spread: number[] = [];
+    for (let i = 1; i <= 17; i++) {
+      spread.push(
+        (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "s" + i }) }))
+          .status,
+      );
+    }
+    expect(spread.every((s) => s === 401)).toBe(true);
+    const statuses: number[] = [];
+    for (let i = 0; i < 2; i++) {
+      statuses.push(
+        (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${200 + i}`, body: JSON.stringify({ email: "a@b.com", password: "z" }) }))
+          .status,
+      );
+    }
+    expect(statuses).toEqual([429, 429]);
   });
 
   it("a solved challenge lets the owner past the per-account limit", async () => {

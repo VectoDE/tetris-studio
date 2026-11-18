@@ -32,8 +32,13 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 - **Abuse limits:** per-IP limits on login/registration (IPv6 counted per /64
   network), failed logins back off exponentially per (e-mail, client network)
   so nobody can lock out the owner from elsewhere, plus a per-account limit
-  against distributed guessing (20 free failures, then at most 30 s; a solved
-  challenge such as Turnstile skips it once `verifyChallenge` is wired up).
+  against distributed guessing (20 free failures, then up to 30 s). It cannot
+  be used to lock the owner out: with a challenge configured (`verifyChallenge`,
+  e.g. Turnstile) a solved challenge passes, without one it is only a soft
+  delay of at most 3 s; networks and devices (`deviceId`) that logged in
+  successfully in the last 30 days are exempt; only attempts from networks
+  that are not throttled count, and throttled attempts do not extend the
+  window.
   Each attempt is reserved before the password check, so parallel requests
   cannot slip through; per-account limits on saves
   and replays, per-route body limits, WebSocket `maxPayload`, origin allowlist,
