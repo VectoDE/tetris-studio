@@ -29,13 +29,15 @@ CREATE TABLE IF NOT EXISTS profiles (
     REFERENCES accounts (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
+-- Login sessions. Only the SHA-256 hash of the bearer token is stored.
 CREATE TABLE IF NOT EXISTS sessions (
-  id         CHAR(36)     NOT NULL,
+  token_hash CHAR(64)     NOT NULL,
   account_id CHAR(36)     NOT NULL,
-  token      VARCHAR(255) NOT NULL,
+  created_at BIGINT       NOT NULL,
   expires_at BIGINT       NOT NULL,
-  PRIMARY KEY (id),
-  UNIQUE KEY uq_sessions_token (token),
+  PRIMARY KEY (token_hash),
+  KEY idx_sessions_account (account_id),
+  KEY idx_sessions_expires (expires_at),
   CONSTRAINT fk_sessions_account FOREIGN KEY (account_id)
     REFERENCES accounts (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;

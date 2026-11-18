@@ -8,6 +8,7 @@ import type {
   RankingRecord,
   ReplayRecord,
   SaveRecord,
+  SessionRecord,
   TelemetryEvent,
 } from "../../src/server/db";
 
@@ -20,12 +21,14 @@ export class MysqlDatabase implements Database {
   private constructor(private pool: Pool) {}
 
   static fromUrl(url: string): MysqlDatabase {
-    return new MysqlDatabase(mysql.createPool(url));
+    // Objects/arrays in parameters are never expanded into SQL fragments
+    // (mysql2 would otherwise turn {"a":1} into `a` = 1).
+    return new MysqlDatabase(mysql.createPool({ uri: url, stringifyObjects: true, waitForConnections: true, connectionLimit: 10 }));
   }
 
   static fromConfig(cfg: { host: string; port: number; user: string; password: string; database: string }): MysqlDatabase {
     return new MysqlDatabase(
-      mysql.createPool({ ...cfg, waitForConnections: true, connectionLimit: 10, namedPlaceholders: false }),
+      mysql.createPool({ ...cfg, waitForConnections: true, connectionLimit: 10, namedPlaceholders: false, stringifyObjects: true }),
     );
   }
 
@@ -37,7 +40,7 @@ export class MysqlDatabase implements Database {
   }
 
   async getAccountByEmail(email: string): Promise<Account | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT * FROM accounts WHERE email = ? LIMIT 1",
       [email],
     );
@@ -45,11 +48,41 @@ export class MysqlDatabase implements Database {
   }
 
   async getAccountById(id: string): Promise<Account | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT * FROM accounts WHERE id = ? LIMIT 1",
       [id],
     );
     return rows.length ? this.rowToAccount(rows[0]) : null;
+  }
+
+  async updatePasswordHash(accountId: string, passwordHash: string): Promise<void> {
+    await this.pool.execute("UPDATE accounts SET password_hash = ? WHERE id = ?", [passwordHash, accountId]);
+  }
+
+  async createSession(s: SessionRecord): Promise<void> {
+    await this.pool.execute(
+      "INSERT INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+      [s.tokenHash, s.accountId, s.createdAt, s.expiresAt],
+    );
+  }
+
+  async getSession(tokenHash: string): Promise<SessionRecord | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT token_hash, account_id, created_at, expires_at FROM sessions WHERE token_hash = ? LIMIT 1",
+      [tokenHash],
+    );
+    if (!rows.length) return null;
+    const r = rows[0];
+    return {
+      tokenHash: r.token_hash,
+      accountId: r.account_id,
+      createdAt: Number(r.created_at),
+      expiresAt: Number(r.expires_at),
+    };
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    await this.pool.execute("DELETE FROM sessions WHERE token_hash = ?", [tokenHash]);
   }
 
   async upsertProfile(p: Profile): Promise<void> {
@@ -63,7 +96,7 @@ export class MysqlDatabase implements Database {
   }
 
   async getProfile(accountId: string): Promise<Profile | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT * FROM profiles WHERE account_id = ? LIMIT 1",
       [accountId],
     );
@@ -103,9 +136,9 @@ export class MysqlDatabase implements Database {
   }
 
   async getMatch(id: string): Promise<MatchRecord | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>("SELECT * FROM matches WHERE id = ? LIMIT 1", [id]);
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT * FROM matches WHERE id = ? LIMIT 1", [id]);
     if (!rows.length) return null;
-    const [players] = await this.pool.query<RowDataPacket[]>(
+    const [players] = await this.pool.execute<RowDataPacket[]>(
       "SELECT account_id FROM match_players WHERE match_id = ? ORDER BY placement",
       [id],
     );
@@ -129,14 +162,14 @@ export class MysqlDatabase implements Database {
   }
 
   async getReplay(id: string): Promise<ReplayRecord | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>("SELECT * FROM replays WHERE id = ? LIMIT 1", [id]);
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT * FROM replays WHERE id = ? LIMIT 1", [id]);
     if (!rows.length) return null;
     const r = rows[0];
     return { id: r.id, matchId: r.match_id, accountId: r.account_id, seed: Number(r.seed), inputLog: r.input_log };
   }
 
   async getRanking(accountId: string, season: number): Promise<RankingRecord | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT * FROM rankings WHERE account_id = ? AND season = ? LIMIT 1",
       [accountId, season],
     );
@@ -159,7 +192,8 @@ export class MysqlDatabase implements Database {
       `SELECT r.account_id, r.rating, r.wins, r.losses, COALESCE(p.display_name, r.account_id) AS display_name
        FROM rankings r LEFT JOIN profiles p ON p.account_id = r.account_id
        WHERE r.season = ? ORDER BY r.rating DESC LIMIT ?`,
-      [season, limit],
+      // LIMIT cannot be a prepared-statement parameter reliably; clamp and inline via query().
+      [season, Math.max(1, Math.min(1000, Math.trunc(limit)))],
     );
     return rows.map((r) => ({
       accountId: r.account_id,
@@ -171,7 +205,7 @@ export class MysqlDatabase implements Database {
   }
 
   async getSave(accountId: string): Promise<SaveRecord | null> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT * FROM saves WHERE account_id = ? LIMIT 1",
       [accountId],
     );
@@ -196,7 +230,7 @@ export class MysqlDatabase implements Database {
   }
 
   async countTelemetry(event: string): Promise<number> {
-    const [rows] = await this.pool.query<RowDataPacket[]>(
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
       "SELECT COUNT(*) AS n FROM telemetry WHERE event = ?",
       [event],
     );

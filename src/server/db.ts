@@ -64,6 +64,17 @@ export interface SaveRecord {
   updatedAt: number;
 }
 
+/**
+ * A login session. Only the SHA-256 hash of the bearer token is stored, so a
+ * database leak does not hand out usable tokens.
+ */
+export interface SessionRecord {
+  tokenHash: string;
+  accountId: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface TelemetryEvent {
   accountId: string | null;
   event: string;
@@ -75,6 +86,11 @@ export interface Database {
   createAccount(a: Account): Promise<void>;
   getAccountByEmail(email: string): Promise<Account | null>;
   getAccountById(id: string): Promise<Account | null>;
+  updatePasswordHash(accountId: string, passwordHash: string): Promise<void>;
+
+  createSession(s: SessionRecord): Promise<void>;
+  getSession(tokenHash: string): Promise<SessionRecord | null>;
+  deleteSession(tokenHash: string): Promise<void>;
 
   upsertProfile(p: Profile): Promise<void>;
   getProfile(accountId: string): Promise<Profile | null>;
@@ -102,6 +118,8 @@ export interface Database {
 export class InMemoryDatabase implements Database {
   private accounts = new Map<string, Account>();
   private emailIndex = new Map<string, string>();
+  private usernameIndex = new Map<string, string>();
+  private sessions = new Map<string, SessionRecord>();
   private profiles = new Map<string, Profile>();
   private matches = new Map<string, MatchRecord>();
   private replays = new Map<string, ReplayRecord>();
@@ -114,11 +132,17 @@ export class InMemoryDatabase implements Database {
   }
 
   async createAccount(a: Account): Promise<void> {
+    // Mirrors the UNIQUE keys on accounts.email / accounts.username in MySQL
+    // (utf8mb4_unicode_ci compares case-insensitively).
     if (this.emailIndex.has(a.email.toLowerCase())) {
       throw new Error("email already registered");
     }
+    if (this.usernameIndex.has(a.username.toLowerCase())) {
+      throw new Error("username already registered");
+    }
     this.accounts.set(a.id, a);
     this.emailIndex.set(a.email.toLowerCase(), a.id);
+    this.usernameIndex.set(a.username.toLowerCase(), a.id);
   }
 
   async getAccountByEmail(email: string): Promise<Account | null> {
@@ -128,6 +152,23 @@ export class InMemoryDatabase implements Database {
 
   async getAccountById(id: string): Promise<Account | null> {
     return this.accounts.get(id) ?? null;
+  }
+
+  async updatePasswordHash(accountId: string, passwordHash: string): Promise<void> {
+    const a = this.accounts.get(accountId);
+    if (a) this.accounts.set(accountId, { ...a, passwordHash });
+  }
+
+  async createSession(s: SessionRecord): Promise<void> {
+    this.sessions.set(s.tokenHash, s);
+  }
+
+  async getSession(tokenHash: string): Promise<SessionRecord | null> {
+    return this.sessions.get(tokenHash) ?? null;
+  }
+
+  async deleteSession(tokenHash: string): Promise<void> {
+    this.sessions.delete(tokenHash);
   }
 
   async upsertProfile(p: Profile): Promise<void> {
