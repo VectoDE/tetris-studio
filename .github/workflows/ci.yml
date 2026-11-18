@@ -146,8 +146,9 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401
           # Runs as the unprivileged user from the image.
           test "$(docker exec gateway id -u)" = 1000
-          # No package manager in the runtime image.
-          ! docker exec gateway sh -c 'command -v npm || command -v npx || command -v corepack' 
+          # No package manager in the runtime image (a failing docker exec aborts via errexit).
+          pm="$(docker exec gateway sh -c 'command -v npm npx corepack yarn yarnpkg pnpm pnpx || true')"
+          if [ -n "$pm" ]; then echo "package manager left in runtime image: $pm"; exit 1; fi
           echo "smoke test passed"
       - name: Gateway logs
         if: always()
