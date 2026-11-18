@@ -38,9 +38,9 @@ jobs:
   web:
     name: Build web app
     needs: verify-tag
-    # Isolated runner pod on server Main (UplyTech ARC scale set). Only tag
-    # pushes by maintainers reach this job; pull requests never do.
-    runs-on: [self-hosted, vectode]
+    # GitHub-hosted: a fresh VM per run, no access to the internal network and
+    # nothing left behind for the next job (no self-hosted runners at all).
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read

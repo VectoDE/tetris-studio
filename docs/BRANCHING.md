@@ -28,7 +28,7 @@ without review is no longer possible.
 2. Create a signed tag on a commit of `main`: `git tag -s v1.2.3 -m "v1.2.3"`
    and push it.
 3. `release.yml` checks that the tag points at `main`, builds the web bundle on
-   the self-hosted runner, publishes a GitHub release with the bundle and its
+   a GitHub-hosted runner, publishes a GitHub release with the bundle and its
    SHA-256 sum and, once enabled, builds the launcher and runs the store jobs.
 
 ## Required repository settings (owner)
@@ -36,7 +36,8 @@ without review is no longer possible.
 1. **Ruleset / branch protection on `main`:** pull request required, at least
    one approval, required checks `CI / Lint, typecheck, test, build (web)`,
    `CI / Typecheck (multiplayer server)`, `CI / Dependency audit` and
-   `CI / Lint workflows and Dockerfile (actionlint, zizmor, hadolint)`, no
+   `CI / Lint workflows and Dockerfile (actionlint, zizmor, hadolint)`,
+   `CI / Docker image build and start (smoke test)`, no
    force pushes, no deletions.
 2. **Tag protection** for `v*` so only maintainers can create release tags.
 3. **Environment `store-publish`** with required reviewers before enabling any
