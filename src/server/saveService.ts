@@ -6,25 +6,49 @@ import {
   type PlayerSave,
 } from "../progression/cloudSave";
 
+/** Largest cloud save accepted per account. */
+export const MAX_SAVE_BYTES = 256 * 1024;
+/** Clock skew tolerated for a client's `updatedAt`. */
+export const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
 export type SyncResult =
   | { ok: true; save: PlayerSave; source: "incoming" | "cloud" }
-  | { ok: false; reason: "malformed" };
+  | { ok: false; reason: "malformed" | "too_large" };
 
 /**
  * Cloud sync: merge an incoming save with the stored one (last-write-wins),
  * persist the winner, and return it. Lets a player pick up exactly where they
- * left off on any device.
+ * left off on any device. `accountId` must come from the authenticated
+ * session; the incoming body is untrusted and validated here.
  */
-export async function syncSave(db: Database, accountId: string, incoming: PlayerSave): Promise<SyncResult> {
+export async function syncSave(
+  db: Database,
+  accountId: string,
+  incomingRaw: unknown,
+  now: number = Date.now(),
+): Promise<SyncResult> {
+  let raw: string;
+  try {
+    raw = typeof incomingRaw === "string" ? incomingRaw : JSON.stringify(incomingRaw);
+  } catch {
+    return { ok: false, reason: "malformed" };
+  }
+  if (typeof raw !== "string") return { ok: false, reason: "malformed" };
+  if (raw.length > MAX_SAVE_BYTES) return { ok: false, reason: "too_large" };
+  const parsed = deserializeSave(raw);
+  if (!parsed || !Number.isFinite(parsed.updatedAt) || parsed.updatedAt < 0) return { ok: false, reason: "malformed" };
+  // A far-future timestamp would make this copy win every later merge.
+  const incoming: PlayerSave = { ...parsed, updatedAt: Math.min(parsed.updatedAt, now + MAX_FUTURE_SKEW_MS) };
+
   const stored = await db.getSave(accountId);
   let winner = incoming;
   let source: "incoming" | "cloud" = "incoming";
 
   if (stored) {
-    const parsed = deserializeSave(stored.data);
-    if (parsed) {
-      winner = mergeSaves(incoming, parsed);
-      source = winner === parsed ? "cloud" : "incoming";
+    const cloud = deserializeSave(stored.data);
+    if (cloud) {
+      winner = mergeSaves(incoming, cloud);
+      source = winner === cloud ? "cloud" : "incoming";
     }
   }
 

@@ -13,24 +13,33 @@ export const TELEMETRY_EVENTS = [
 export type TelemetryEventName = (typeof TELEMETRY_EVENTS)[number];
 
 export interface TelemetryInput {
+  /** From the authenticated session (or null for anonymous events), never from the body. */
   accountId?: string | null;
-  event: string;
+  event: unknown;
   payload?: unknown;
 }
 
-export type TelemetryResult = { ok: true } | { ok: false; reason: "unknown_event" };
+/** Largest serialized payload stored per event. */
+export const MAX_TELEMETRY_PAYLOAD_BYTES = 4096;
 
-function isKnown(event: string): event is TelemetryEventName {
-  return (TELEMETRY_EVENTS as readonly string[]).includes(event);
+export type TelemetryResult = { ok: true } | { ok: false; reason: "unknown_event" | "payload_too_large" };
+
+function isKnown(event: unknown): event is TelemetryEventName {
+  return typeof event === "string" && (TELEMETRY_EVENTS as readonly string[]).includes(event);
 }
 
 /** Validate and persist a telemetry event. */
 export async function recordEvent(db: Database, input: TelemetryInput): Promise<TelemetryResult> {
   if (!isKnown(input.event)) return { ok: false, reason: "unknown_event" };
+  let payload: string | null = null;
+  if (input.payload !== undefined) {
+    payload = JSON.stringify(input.payload) ?? null;
+    if (payload !== null && payload.length > MAX_TELEMETRY_PAYLOAD_BYTES) return { ok: false, reason: "payload_too_large" };
+  }
   await db.recordTelemetry({
     accountId: input.accountId ?? null,
     event: input.event,
-    payload: input.payload === undefined ? null : JSON.stringify(input.payload),
+    payload,
     createdAt: Date.now(),
   });
   return { ok: true };

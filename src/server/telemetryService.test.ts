@@ -22,4 +22,10 @@ describe("telemetryService", () => {
     await recordEvent(db, { event: "purchase", accountId: "a", payload: { sku: "skin_synthwave", price: 500 } });
     expect(await db.countTelemetry("purchase")).toBe(1);
   });
+
+  it("rejects oversized payloads and non-string event names", async () => {
+    const db = new InMemoryDatabase();
+    expect(await recordEvent(db, { event: "error", payload: { msg: "x".repeat(5000) } })).toEqual({ ok: false, reason: "payload_too_large" });
+    expect(await recordEvent(db, { event: ["game_start"] })).toEqual({ ok: false, reason: "unknown_event" });
+  });
 });

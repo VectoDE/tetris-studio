@@ -39,4 +39,20 @@ describe("saveService", () => {
     expect(res).toMatchObject({ ok: true, source: "incoming" });
     expect((await loadSave(db, "a"))?.progress.level).toBe(12);
   });
+
+  it("rejects malformed and oversized saves", async () => {
+    const db = new InMemoryDatabase();
+    expect(await syncSave(db, "a", { version: 1 })).toEqual({ ok: false, reason: "malformed" });
+    expect(await syncSave(db, "a", "not json")).toEqual({ ok: false, reason: "malformed" });
+    const big = { ...save(1), settings: "x".repeat(300 * 1024) };
+    expect(await syncSave(db, "a", big)).toEqual({ ok: false, reason: "too_large" });
+    expect(await loadSave(db, "a")).toBeNull();
+  });
+
+  it("clamps a far-future updatedAt so one write cannot win forever", async () => {
+    const db = new InMemoryDatabase();
+    const res = await syncSave(db, "a", save(Number.MAX_SAFE_INTEGER, 50), 1000);
+    expect(res.ok).toBe(true);
+    expect((await loadSave(db, "a"))!.updatedAt).toBeLessThanOrEqual(1000 + 5 * 60 * 1000);
+  });
 });
