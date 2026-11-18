@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { bodyLimitFor, createApi, LOGIN_SOFT_DELAY_MAX_MS, type ApiRequest } from "./httpApi";
+import { bodyLimitFor, createApi, type ApiRequest } from "./httpApi";
+import { DEVICE_TOKEN_TTL_MS, issueDeviceToken, LOGIN_LIMITS, verifyDeviceToken } from "./loginGuard";
 import { fakeHasher, testTokens } from "./testSupport";
 import { defaultInventory } from "../progression/cosmetics";
 import { emptyCareer, type PlayerSave } from "../progression/cloudSave";
@@ -13,6 +14,8 @@ function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
   let n = 0;
   let t = 1_000_000;
   const revocations: Array<{ sessionIds?: string[]; accountId?: string }> = [];
+  // Serialised login checks "sleep" on the fake clock.
+  const sleeps: number[] = [];
   const api = createApi({
     db,
     hasher: fakeHasher(),
@@ -21,6 +24,10 @@ function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
     now: () => t,
     log: () => undefined,
     onSessionsRevoked: (e) => revocations.push(e),
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      t += ms;
+    },
     ...extra,
   });
   const call = (r: Partial<ApiRequest> & { method: string; path: string }) =>
@@ -28,7 +35,7 @@ function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
   const advance = (ms: number) => {
     t += ms;
   };
-  return { db, api, call, advance, revocations };
+  return { db, api, call, advance, revocations, sleeps };
 }
 
 async function registerAndLogin(call: ReturnType<typeof setup>["call"], email: string, username: string) {
@@ -42,6 +49,28 @@ async function registerAndLogin(call: ReturnType<typeof setup>["call"], email: s
   expect(res.status).toBe(200);
   const body = res.body as { accountId: string; token: string };
   return { accountId: body.accountId, auth: { authorization: `Bearer ${body.token}` } };
+}
+
+const sign = async (d: string) => testTokens.hashToken("server-secret|" + d);
+const otherSign = async (d: string) => testTokens.hashToken("attacker-secret|" + d);
+const ipFor = (i: number) => `10.${(i >> 8) & 255}.${i & 255}.7`;
+type Call = ReturnType<typeof setup>["call"];
+
+/** Wrong-password attempt for a@b.com from its own network (no per-network backoff). */
+const guess = (call: Call, i: number, extra: Record<string, string> = {}) =>
+  call({ method: "POST", path: "/auth/login", ip: ipFor(i), body: JSON.stringify({ email: "a@b.com", password: "guess" + i, ...extra }) });
+
+const ownerLogin = (call: Call, ip: string, extra: Record<string, string> = {}) =>
+  call({ method: "POST", path: "/auth/login", ip, body: JSON.stringify({ email: "a@b.com", password: "supersecret", ...extra }) });
+
+/** Registers a@b.com and returns the device token of the owner's first login. */
+async function deviceTokenFor(call: Call): Promise<string> {
+  await call({ method: "POST", path: "/auth/register", body: JSON.stringify({ email: "a@b.com", username: "alice", password: "supersecret" }) });
+  const res = await ownerLogin(call, "198.18.0.1");
+  expect(res.status).toBe(200);
+  const token = (res.body as { deviceToken?: string }).deviceToken;
+  expect(typeof token).toBe("string");
+  return token as string;
 }
 
 function save(updatedAt: number, level: number): PlayerSave {
@@ -116,120 +145,123 @@ describe("httpApi: authentication", () => {
     expect(out.filter((r) => r.status === 429)).toHaveLength(6);
   });
 
-  it("with a challenge configured, limits distributed guessing per account (cap 30 s)", async () => {
-    const { call, advance } = setup({ verifyChallenge: async () => false });
+  it("device tokens: only an unexpired token signed for exactly this account is accepted", async () => {
+    const t0 = 5_000_000;
+    const nonce = "0123456789abcdef0123456789abcdef";
+    const token = await issueDeviceToken(sign, "id1", "a@b.com", nonce, t0);
+    expect(token).not.toBeNull();
+    expect(await verifyDeviceToken(sign, token, "a@b.com", t0 + 1)).toBe(true);
+    expect(await verifyDeviceToken(sign, token, "c@d.com", t0 + 1)).toBe(false); // other account
+    expect(await verifyDeviceToken(sign, token, "a@b.com", t0 + DEVICE_TOKEN_TTL_MS)).toBe(false); // expired
+    expect(await verifyDeviceToken(otherSign, token, "a@b.com", t0 + 1)).toBe(false); // other secret
+    const [id, n, exp, mac] = (token as string).split(".");
+    const flipped = (mac[0] === "0" ? "1" : "0") + mac.slice(1);
+    expect(await verifyDeviceToken(sign, [id, n, exp, flipped].join("."), "a@b.com", t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, [id, n, String(Number(exp) + 1), mac].join("."), "a@b.com", t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, "my-laptop-0123456789", "a@b.com", t0 + 1)).toBe(false);
+    expect(await verifyDeviceToken(sign, undefined, "a@b.com", t0 + 1)).toBe(false);
+  });
+
+  it("unknown devices: every failure counts, also while throttled; checks are serialised with a growing pause", async () => {
+    const { call, sleeps } = setup();
     await registerAndLogin(call, "a@b.com", "alice");
-    const guess = (i: number) =>
-      call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) expect((await guess(call, i)).status).toBe(401);
+    expect(sleeps).toEqual([]);
+    const throttled: number[] = [];
+    for (let i = 100; i < 107; i++) throttled.push((await guess(call, i)).status);
+    // Each throttled attempt still gets a password check (401) and counts: the pause keeps doubling.
+    expect(throttled.every((x) => x === 401)).toBe(true);
+    expect(sleeps).toEqual([2000, 4000, 8000, 16000, 30000, 30000]);
+  });
+
+  it("without a challenge: hard cap for unknown devices, the owner's known device still gets in", async () => {
+    const { call } = setup({ signDevice: sign });
+    const ownerToken = await deviceTokenFor(call);
     const statuses: number[] = [];
-    for (let i = 1; i <= 25; i++) statuses.push((await guess(i)).status);
-    expect(statuses.filter((s) => s === 401)).toHaveLength(21);
-    expect(statuses.slice(21)).toEqual([429, 429, 429, 429]);
-    // Many more failures (spread over time) never push the wait beyond 30 s.
-    for (let i = 0; i < 20; i++) {
-      advance(30_000);
-      await guess(100 + i);
-    }
-    const blocked = await guess(200);
-    expect(blocked.status).toBe(429);
-    expect(Number(blocked.headers?.["retry-after"])).toBeLessThanOrEqual(30);
-    expect(blocked.body).toMatchObject({ challenge: "required" });
+    for (let i = 1; i <= LOGIN_LIMITS.unknownHardCapPerHour + 5; i++) statuses.push((await guess(call, i)).status);
+    expect(statuses.filter((x) => x === 401)).toHaveLength(LOGIN_LIMITS.unknownHardCapPerHour);
+    expect(statuses.slice(-5)).toEqual([429, 429, 429, 429, 429]);
+    // Unknown device with the right password: blocked as well (cap reached) ...
+    expect((await ownerLogin(call, "203.0.113.9")).status).toBe(429);
+    // ... the owner's known device is not.
+    expect((await ownerLogin(call, "203.0.113.9", { deviceToken: ownerToken })).status).toBe(200);
   });
 
-  const distributedGuesses = async (call: ReturnType<typeof setup>["call"], n: number, from = 1) => {
-    for (let i = from; i < from + n; i++) {
-      await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
-    }
-  };
-
-  it("without a challenge the account is never blocked, only slowed down (capped)", async () => {
-    const delays: number[] = [];
-    const { call, advance } = setup({ sleep: async (ms) => void delays.push(ms) });
+  it("parallel unknown attempts are booked before the check and run one at a time once throttled", async () => {
+    const hasher = fakeHasher();
+    const verify = hasher.verify.bind(hasher);
+    let inflight = 0;
+    let maxInflight = 0;
+    hasher.verify = async (pw, stored) => {
+      inflight++;
+      maxInflight = Math.max(maxInflight, inflight);
+      await new Promise((r) => setTimeout(r, 1));
+      try {
+        return await verify(pw, stored);
+      } finally {
+        inflight--;
+      }
+    };
+    const { call, sleeps } = setup({ hasher });
     await registerAndLogin(call, "a@b.com", "alice");
-    await distributedGuesses(call, 21);
-    for (let i = 0; i < 8; i++) {
-      advance(30_000);
-      await distributedGuesses(call, 1, 100 + i);
-    }
-    const owner = await call({ method: "POST", path: "/auth/login", ip: "203.0.113.9", body: JSON.stringify({ email: "a@b.com", password: "supersecret" }) });
-    expect(owner.status).toBe(200);
-    expect(delays.length).toBeGreaterThan(0);
-    expect(Math.max(...delays)).toBeLessThanOrEqual(LOGIN_SOFT_DELAY_MAX_MS);
+    // 10 parallel attempts fill the threshold; they are checked concurrently.
+    await Promise.all(Array.from({ length: LOGIN_LIMITS.threshold }, (_, i) => guess(call, i + 1)));
+    maxInflight = 0;
+    // 12 more in parallel: at most 8 may wait, the rest get 429; the 8 run strictly one after another.
+    const out = await Promise.all(Array.from({ length: 12 }, (_, i) => guess(call, 50 + i)));
+    expect(out.filter((r) => r.status === 429)).toHaveLength(12 - LOGIN_LIMITS.maxQueuedPerAccount);
+    expect(out.filter((r) => r.status === 401)).toHaveLength(LOGIN_LIMITS.maxQueuedPerAccount);
+    expect(maxInflight).toBe(1);
+    expect(sleeps.length).toBe(LOGIN_LIMITS.maxQueuedPerAccount - 1);
   });
 
-  it("networks and devices that logged in before skip the account limit", async () => {
-    const { call } = setup({ verifyChallenge: async () => false });
-    await registerAndLogin(call, "a@b.com", "alice"); // from 1.2.3.4
-    const device = "dev_" + "x".repeat(28);
-    const fromDevice = await call({
-      method: "POST",
-      path: "/auth/login",
-      ip: "192.0.2.50",
-      body: JSON.stringify({ email: "a@b.com", password: "supersecret", deviceId: device }),
-    });
-    expect(fromDevice.status).toBe(200);
-    await distributedGuesses(call, 25);
-    const login = (ip: string, extra: Record<string, string> = {}) =>
-      call({ method: "POST", path: "/auth/login", ip, body: JSON.stringify({ email: "a@b.com", password: "supersecret", ...extra }) });
-    expect((await login("203.0.113.9")).status).toBe(429); // unknown network
-    expect((await login("1.2.3.4")).status).toBe(200); // known network
-    expect((await login("203.0.113.10", { deviceId: device })).status).toBe(200); // known device
-  });
-
-  it("attempts while the account is throttled do not restart its window", async () => {
-    const { call, advance } = setup({ verifyChallenge: async () => false });
+  it("with a challenge: unknown devices must solve it from the threshold on, no hard cap", async () => {
+    const { call, sleeps } = setup({ verifyChallenge: async (token) => token === "human" });
     await registerAndLogin(call, "a@b.com", "alice");
-    await distributedGuesses(call, 21); // 21 counted -> 1 s throttle
-    const retryAfter = async (i: number) =>
-      (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "x" }) }))
-        .status;
-    expect(await retryAfter(50)).toBe(429);
-    advance(500);
-    expect(await retryAfter(51)).toBe(429);
-    advance(500);
-    // The window started at the 21st failure, not at the throttled attempts.
-    expect(await retryAfter(52)).toBe(401);
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    const noChallenge = await guess(call, 200);
+    expect(noChallenge.status).toBe(429);
+    expect(noChallenge.body).toMatchObject({ challenge: "required" });
+    expect((await guess(call, 201, { challengeToken: "bot" })).status).toBe(429);
+    // Solved challenges are not capped per hour, but every failure still counts.
+    for (let i = 0; i < LOGIN_LIMITS.unknownHardCapPerHour + 20; i++) {
+      expect((await guess(call, 300 + i, { challengeToken: "human" })).status).toBe(401);
+    }
+    expect(sleeps).toEqual([]);
+    expect((await ownerLogin(call, "203.0.113.9")).status).toBe(429);
+    expect((await ownerLogin(call, "203.0.113.9", { challengeToken: "human" })).status).toBe(200);
   });
 
-  it("only networks that are not throttled themselves count towards the account", async () => {
-    const { call } = setup({ verifyChallenge: async () => false });
-    await registerAndLogin(call, "a@b.com", "alice");
-    // One network hammers: only its 4 unthrottled attempts count.
-    for (let i = 0; i < 10; i++) {
-      await call({ method: "POST", path: "/auth/login", ip: "6.6.6.6", body: JSON.stringify({ email: "a@b.com", password: "h" + i }) });
+  it("known devices skip the account throttle but have their own budget of failures", async () => {
+    const { call, sleeps } = setup({ signDevice: sign });
+    const ownerToken = await deviceTokenFor(call);
+    for (let i = 1; i <= 30; i++) await guess(call, i); // strangers throttle the account
+    const before = sleeps.length;
+    expect((await ownerLogin(call, "198.18.0.1", { deviceToken: ownerToken })).status).toBe(200);
+    expect(sleeps.length).toBe(before); // not queued behind the attackers
+    // Someone holding the device token still cannot guess without limit.
+    const known: number[] = [];
+    for (let i = 1; i <= LOGIN_LIMITS.knownCapPerHour + 1; i++) {
+      known.push((await guess(call, 1000 + i, { deviceToken: ownerToken })).status);
     }
-    // 4 + 17 = 21 counted: had the 6 throttled attempts counted, the last ones would be 429.
-    const spread: number[] = [];
-    for (let i = 1; i <= 17; i++) {
-      spread.push(
-        (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "s" + i }) }))
-          .status,
-      );
-    }
-    expect(spread.every((s) => s === 401)).toBe(true);
-    const statuses: number[] = [];
-    for (let i = 0; i < 2; i++) {
-      statuses.push(
-        (await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${200 + i}`, body: JSON.stringify({ email: "a@b.com", password: "z" }) }))
-          .status,
-      );
-    }
-    expect(statuses).toEqual([429, 429]);
+    expect(known.filter((x) => x === 401)).toHaveLength(LOGIN_LIMITS.knownCapPerHour);
+    expect(known.at(-1)).toBe(429);
   });
 
-  it("a solved challenge lets the owner past the per-account limit", async () => {
-    const { call } = setup({ verifyChallenge: async (token) => token === "human" });
-    await registerAndLogin(call, "a@b.com", "alice");
-    for (let i = 1; i <= 22; i++) {
-      await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
+  it("a forged, foreign or made-up device token does not make a device known", async () => {
+    const { call } = setup({ signDevice: sign, verifyChallenge: async () => false });
+    const ownerToken = await deviceTokenFor(call);
+    await call({ method: "POST", path: "/auth/register", body: JSON.stringify({ email: "b@b.com", username: "bobby", password: "supersecret" }) });
+    const bob = await call({ method: "POST", path: "/auth/login", ip: "192.0.2.77", body: JSON.stringify({ email: "b@b.com", password: "supersecret" }) });
+    const bobToken = (bob.body as { deviceToken: string }).deviceToken;
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    const [id, n, exp, mac] = ownerToken.split(".");
+    const forged = [id, n, exp, (mac[0] === "a" ? "b" : "a") + mac.slice(1)].join(".");
+    const selfMade = await issueDeviceToken(otherSign, id, "a@b.com", n, 1_000_000);
+    for (const deviceToken of [bobToken, forged, selfMade as string, "my-own-device-id-123456"]) {
+      expect((await ownerLogin(call, "203.0.113.9", { deviceToken })).status).toBe(429);
     }
-    const owner = (extra: Record<string, string>) =>
-      call({ method: "POST", path: "/auth/login", ip: "203.0.113.9", body: JSON.stringify({ email: "a@b.com", password: "supersecret", ...extra }) });
-    const without = await owner({});
-    expect(without.status).toBe(429);
-    expect(without.body).toMatchObject({ challenge: "required" });
-    expect((await owner({ challengeToken: "bot" })).status).toBe(429);
-    expect((await owner({ challengeToken: "human" })).status).toBe(200);
+    expect((await ownerLogin(call, "203.0.113.9", { deviceToken: ownerToken })).status).toBe(200);
   });
 
   it("successful logins do not count towards the backoff", async () => {

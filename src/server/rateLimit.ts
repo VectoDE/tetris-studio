@@ -183,37 +183,3 @@ export class FailureBackoff {
     }
   }
 }
-
-/**
- * Bounded set of keys that expire after `ttlMs` (e.g. "this e-mail logged in
- * successfully from this network / device"). In-memory, per process.
- */
-export class RecentKeys {
-  private seen = new Map<string, number>();
-
-  constructor(
-    private readonly ttlMs: number,
-    private readonly now: () => number = () => Date.now(),
-    private readonly maxKeys = 100_000,
-  ) {}
-
-  add(key: string): void {
-    this.seen.delete(key);
-    this.seen.set(key, this.now());
-    while (this.seen.size > this.maxKeys) {
-      const first = this.seen.keys().next();
-      if (first.done) break;
-      this.seen.delete(first.value);
-    }
-  }
-
-  has(key: string): boolean {
-    const t = this.seen.get(key);
-    if (t === undefined) return false;
-    if (this.now() - t >= this.ttlMs) {
-      this.seen.delete(key);
-      return false;
-    }
-    return true;
-  }
-}

@@ -11,7 +11,15 @@ import {
 import { loadSave, syncSave, MAX_SAVE_BYTES } from "./saveService";
 import { createReplayGuard, submitReplay, type ReplayGuard } from "./replayService";
 import { recordEvent } from "./telemetryService";
-import { FailureBackoff, RateLimiter, RecentKeys } from "./rateLimit";
+import { FailureBackoff, RateLimiter } from "./rateLimit";
+import {
+  AccountLoginGuard,
+  issueDeviceToken,
+  LoginQueueFullError,
+  verifyDeviceToken,
+  type DeviceSigner,
+  type Reservation,
+} from "./loginGuard";
 import { OverloadedError } from "./concurrency";
 import { rateLimitKey } from "./clientAddress";
 import { currentSeason } from "../competitive/season";
@@ -50,12 +58,19 @@ export interface ApiDeps {
   digest?: (text: string) => Promise<string>;
   replayGuard?: ReplayGuard;
   /**
-   * Optional human check (e.g. Turnstile siteverify). When set, a login that
-   * hit the per-account limit may proceed with a valid `challengeToken`, and
-   * the 429 answer says `challenge: "required"`.
+   * Optional human check (e.g. Turnstile siteverify). When set, unknown
+   * devices on a throttled account must send a valid `challengeToken`
+   * (429 with `challenge: "required"` otherwise); the hard hourly cap for
+   * unknown devices then does not apply. See LOGIN_LIMITS in loginGuard.ts.
    */
   verifyChallenge?: (token: string, ip: string) => Promise<boolean>;
-  /** Used for the soft login delay; injectable for tests. */
+  /**
+   * HMAC-SHA256 with the server's device-token secret. When set, a successful
+   * login returns a `deviceToken`; presenting it later marks the device as
+   * known for this account. Without it every device counts as unknown.
+   */
+  signDevice?: DeviceSigner;
+  /** Pause between serialised login checks; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string, err?: unknown) => void;
 }
@@ -105,23 +120,6 @@ const busy = (): ApiResponse => json(503, { ok: false, reason: "busy" }, { "retr
  */
 export const LOGIN_BACKOFF = { freeFailures: 3, baseDelayMs: 1000, maxDelayMs: 15 * 60_000, forgetAfterMs: 60 * 60_000 };
 
-/**
- * Failed logins per account (e-mail) from anywhere: bounds distributed
- * guessing from many addresses (20 free failures, then 1 s doubling to 30 s).
- * It must not become a lockout tool, so:
- * - with a challenge configured (`verifyChallenge`, e.g. Turnstile) a
- *   throttled account needs a solved challenge (hard limit);
- * - without one it only adds a soft delay of at most LOGIN_SOFT_DELAY_MAX_MS;
- * - networks and devices that logged in successfully before are exempt;
- * - only attempts from networks that are not throttled themselves count, and
- *   attempts while the account is throttled do not restart its window.
- */
-export const LOGIN_ACCOUNT_BACKOFF = { freeFailures: 20, baseDelayMs: 1000, maxDelayMs: 30_000, forgetAfterMs: 60 * 60_000 };
-export const LOGIN_SOFT_DELAY_MAX_MS = 3000;
-/** How long a successful login keeps its network / device exempt from the account limit. */
-export const KNOWN_LOGIN_TTL_MS = 30 * 24 * 60 * 60_000;
-const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
-
 function parseJson(body: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(body);
@@ -139,9 +137,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
   ) as Record<keyof typeof RULES, RateLimiter>;
 
   const loginBackoff = new FailureBackoff(LOGIN_BACKOFF, now);
-  const accountBackoff = new FailureBackoff(LOGIN_ACCOUNT_BACKOFF, now);
-  const knownLogins = new RecentKeys(KNOWN_LOGIN_TTL_MS, now);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const accountGuard = new AccountLoginGuard(now, sleep);
   const replayGuard = deps.replayGuard ?? createReplayGuard();
   const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
   const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
@@ -190,43 +187,55 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (!b) return json(400, { ok: false, reason: "bad_request" });
       const emailKey = typeof b.email === "string" ? b.email.normalize("NFKC").trim().toLowerCase().slice(0, 254) : "";
       const backoffKey = emailKey + "|" + ip;
-      const deviceKey =
-        typeof b.deviceId === "string" && DEVICE_ID_RE.test(b.deviceId) ? emailKey + "|device:" + b.deviceId : null;
+      const known = deps.signDevice ? await verifyDeviceToken(deps.signDevice, b.deviceToken, emailKey, now()) : false;
+      const challengeToken =
+        typeof b.challengeToken === "string" && b.challengeToken.length <= 4096 ? b.challengeToken : null;
+      const challengeRequired = () =>
+        json(429, { ok: false, reason: "rate_limited", challenge: "required" }, { "retry-after": "1" });
+      let throttled = false;
+      let challengePassed = false;
+      if (!known && accountGuard.throttled(emailKey) && deps.verifyChallenge) {
+        // Throttled account, challenge configured: unknown devices must solve it.
+        if (!challengeToken || !(await deps.verifyChallenge(challengeToken, ip))) return challengeRequired();
+        challengePassed = true;
+      }
+      // All checks below are synchronous up to the reservation, so parallel
+      // requests always see each other's bookings (no check-then-act gap).
       const wait = loginBackoff.retryAfterMs(backoffKey);
       if (wait > 0) return tooMany(wait);
-      const known = knownLogins.has(backoffKey) || (deviceKey !== null && knownLogins.has(deviceKey));
-      const accountWait = known ? 0 : accountBackoff.retryAfterMs(emailKey);
-      // Reserve the attempt as a failure BEFORE any await, so parallel requests
-      // cannot all pass the checks; undone on success. The account counter only
-      // moves for unknown, unthrottled networks while the account is not
-      // throttled yet (no window restart during a throttle).
+      const kind = known ? "known" : "unknown";
+      if (!known) throttled = accountGuard.throttled(emailKey);
+      // The account may have become throttled while this request awaited.
+      if (throttled && deps.verifyChallenge && !challengePassed) return challengeRequired();
+      const capWait = accountGuard.capWaitMs(emailKey, kind, kind === "unknown" && throttled && !deps.verifyChallenge);
+      if (capWait > 0) return tooMany(capWait);
       loginBackoff.fail(backoffKey);
-      if (!known && accountWait === 0) accountBackoff.fail(emailKey);
-      if (accountWait > 0) {
-        if (deps.verifyChallenge) {
-          const token = typeof b.challengeToken === "string" && b.challengeToken.length <= 4096 ? b.challengeToken : null;
-          if (!token || !(await deps.verifyChallenge(token, ip))) {
-            loginBackoff.unfail(backoffKey);
-            return json(
-              429,
-              { ok: false, reason: "rate_limited", challenge: "required" },
-              { "retry-after": String(Math.max(1, Math.ceil(accountWait / 1000))) },
-            );
-          }
-        } else {
-          // No challenge available: never block the account, only slow it down.
-          await sleep(Math.min(accountWait, LOGIN_SOFT_DELAY_MAX_MS));
+      const reservation: Reservation = accountGuard.reserve(emailKey, kind);
+      const check = () => login(deps.db, deps.hasher, b.email, b.password);
+      let out: Awaited<ReturnType<typeof login>>;
+      try {
+        // Throttled without a challenge: one check at a time per account, with
+        // an exponential pause. Known devices are never queued behind attackers.
+        out = kind === "unknown" && throttled && !deps.verifyChallenge ? await accountGuard.serialize(emailKey, check) : await check();
+      } catch (e) {
+        if (e instanceof LoginQueueFullError) {
+          // No password check happened: give both bookings back.
+          accountGuard.release(reservation);
+          loginBackoff.unfail(backoffKey);
+          return tooMany(1000);
         }
+        throw e;
       }
-      const out = await login(deps.db, deps.hasher, b.email, b.password);
       if (!out.ok) return json(401, { ok: false, reason: "invalid_credentials" });
       loginBackoff.reset(backoffKey);
-      accountBackoff.reset(emailKey);
-      knownLogins.add(backoffKey);
-      if (deviceKey) knownLogins.add(deviceKey);
+      accountGuard.release(reservation);
+      const deviceToken = deps.signDevice
+        ? await issueDeviceToken(deps.signDevice, out.accountId, emailKey, deps.tokens.randomToken().slice(0, 32), now())
+        : null;
       const session = await issueSession(deps.db, deps.tokens, out.accountId, now());
       revoked({ sessionIds: session.evicted });
-      return json(200, { ok: true, accountId: out.accountId, token: session.token, expiresAt: session.expiresAt }, {
+      const payload = { ok: true, accountId: out.accountId, token: session.token, expiresAt: session.expiresAt };
+      return json(200, deviceToken ? { ...payload, deviceToken } : payload, {
         "cache-control": "no-store",
       });
     }

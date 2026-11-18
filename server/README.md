@@ -31,14 +31,23 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
   or bodies are never trusted.
 - **Abuse limits:** per-IP limits on login/registration (IPv6 counted per /64
   network), failed logins back off exponentially per (e-mail, client network)
-  so nobody can lock out the owner from elsewhere, plus a per-account limit
-  against distributed guessing (20 free failures, then up to 30 s). It cannot
-  be used to lock the owner out: with a challenge configured (`verifyChallenge`,
-  e.g. Turnstile) a solved challenge passes, without one it is only a soft
-  delay of at most 3 s; networks and devices (`deviceId`) that logged in
-  successfully in the last 30 days are exempt; only attempts from networks
-  that are not throttled count, and throttled attempts do not extend the
-  window.
+  so nobody can lock out the owner from elsewhere, plus per-account limits
+  (constants in `src/server/loginGuard.ts`, `LOGIN_LIMITS`):
+  - After a successful login the server returns a `deviceToken` (HMAC-SHA256
+    over account, e-mail, nonce and expiry, 90 days, secret
+    `DEVICE_TOKEN_SECRET`). Only such a token makes a device "known"; the IP
+    address or a client-chosen ID never does.
+  - Unknown devices: every failure counts, also while throttled. From 10
+    failures in 15 min the account is throttled. Without a challenge, password
+    checks of unknown devices then run one at a time per account with a pause
+    of 1 s doubling up to 30 s, at most 8 waiting, and above 100 failures per
+    hour they get `429`. With a challenge (`verifyChallenge`, e.g. Turnstile)
+    they must solve it instead (`429` with `challenge: "required"`), and the
+    hourly cap does not apply.
+  - Known devices skip the throttle and the queue and have their own budget
+    of 50 failures per hour, so a stranger cannot lock the owner out.
+  - Each attempt is booked before the password check (taken back on
+    success), so parallel requests cannot slip through.
   Each attempt is reserved before the password check, so parallel requests
   cannot slip through; per-account limits on saves
   and replays, per-route body limits, WebSocket `maxPayload`, origin allowlist,
@@ -71,6 +80,7 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `PORT` | `8080` | HTTP + WebSocket port |
 | `DATABASE_URL` | unset (in-memory) | `mysql://user:pass@host:3306/tetris`; required when `NODE_ENV=production` |
 | `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket |
+| `DEVICE_TOKEN_SECRET` | random per process | Secret (at least 32 characters) for device tokens of the login limits. Without it devices count as unknown again after every restart. Keep it in the secret store, never in the repository. |
 | `TRUST_PROXY` | unset (`0`) | Number of reverse-proxy hops in front of the gateway that append to `X-Forwarded-For`. `0`: the header is ignored and the socket address is used. `1`: one proxy (nginx, Caddy, a load balancer); the rightmost entry is the client. `2`: e.g. CDN in front of a load balancer; the second entry from the right is the client. Set it exactly to the number of proxies you run: too high lets clients spoof their address via the header, too low makes all clients share the proxy's address. |
 | `MAX_CONNECTIONS` / `MAX_CONNECTIONS_PER_IP` | `2000` / `8` | WebSocket connection caps |
 | `METRICS_HOST` / `METRICS_PORT` | `127.0.0.1` / `9464` | Internal Prometheus endpoint |

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { WebSocketServer, type WebSocket } from "ws";
 import { Gateway, type Socket } from "../../src/net/gateway";
 import { MAX_CLIENT_MESSAGE_BYTES, parseClientMessage, type ServerMessage } from "../../src/net/protocol";
@@ -44,6 +44,22 @@ const metrics = createGameMetrics();
 
 const sha256 = async (t: string): Promise<string> => createHash("sha256").update(t).digest("hex");
 
+/**
+ * Secret for device tokens (login limits, see src/server/loginGuard.ts).
+ * DEVICE_TOKEN_SECRET: at least 32 characters. Without it a random secret is
+ * used per process, i.e. all devices count as unknown again after a restart
+ * (safe, only less convenient). The value is never logged.
+ */
+const DEVICE_TOKEN_SECRET = (() => {
+  const configured = process.env.DEVICE_TOKEN_SECRET;
+  if (configured && configured.length >= 32) return Buffer.from(configured, "utf8");
+  if (configured) throw new Error("DEVICE_TOKEN_SECRET must be at least 32 characters");
+  console.warn("[auth] DEVICE_TOKEN_SECRET not set, device tokens are valid until the next restart only");
+  return randomBytes(32);
+})();
+const signDevice = async (data: string): Promise<string> =>
+  createHmac("sha256", DEVICE_TOKEN_SECRET).update(data).digest("hex");
+
 const tokens: TokenCrypto = {
   randomToken: () => randomBytes(32).toString("hex"),
   hashToken: sha256,
@@ -83,6 +99,7 @@ const api = createApi({
   hasher: scryptHasher,
   tokens,
   digest: sha256,
+  signDevice,
   newId: () => randomUUID(),
   onReplay: (accepted) => {
     metrics.inc("tetris_replays_submitted_total");

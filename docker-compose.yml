@@ -30,6 +30,7 @@ services:
       NODE_ENV: production
       PORT: 8080
       DATABASE_URL: mysql://${MYSQL_USER:-tetris}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/tetris
+      DEVICE_TOKEN_SECRET: ${DEVICE_TOKEN_SECRET:-}
       # Metrics listen on the internal network only (port not published).
       METRICS_HOST: 0.0.0.0
       METRICS_PORT: 9464
