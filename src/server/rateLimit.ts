@@ -24,12 +24,18 @@ export class RateLimiter {
     private readonly maxKeys = 100_000,
   ) {}
 
-  /** Count one hit for `key`. Returns false when the key is over its limit. */
+  /**
+   * Count one hit for `key`. Returns false when the key is over its limit, or
+   * when the table is full of unexpired windows (fail-closed: a flood of new
+   * keys never pushes out a key that is currently limited).
+   */
   hit(key: string): boolean {
     const t = this.now();
     let b = this.buckets.get(key);
     if (!b || b.resetAt <= t) {
-      if (!b && this.buckets.size >= this.maxKeys) this.evict(t);
+      if (b) this.buckets.delete(key);
+      else if (this.buckets.size >= this.maxKeys && !this.evictExpired(t)) return false;
+      // Re-inserted at the end: the map stays ordered by resetAt (oldest first).
       b = { count: 0, resetAt: t + this.rule.windowMs };
       this.buckets.set(key, b);
     }
@@ -39,9 +45,16 @@ export class RateLimiter {
 
   /** Milliseconds until `key` may try again (0 if not limited). */
   retryAfterMs(key: string): number {
+    const t = this.now();
     const b = this.buckets.get(key);
-    if (!b || b.count <= this.rule.limit) return 0;
-    return Math.max(0, b.resetAt - this.now());
+    if (!b) {
+      // Refused because the table is full: retry once the oldest window ends.
+      if (this.buckets.size < this.maxKeys) return 0;
+      const first = this.buckets.values().next();
+      return first.done ? 0 : Math.max(1, first.value.resetAt - t);
+    }
+    if (b.count <= this.rule.limit) return 0;
+    return Math.max(0, b.resetAt - t);
   }
 
   /** Forget a key (e.g. reset the per-account counter after a good login). */
@@ -53,16 +66,14 @@ export class RateLimiter {
     return this.buckets.size;
   }
 
-  private evict(t: number): void {
-    for (const [k, b] of this.buckets) {
-      if (b.resetAt <= t) this.buckets.delete(k);
-    }
-    // Still full: drop the oldest entries (Map iterates in insertion order).
+  /** Drop expired windows from the front; true if there is room afterwards. */
+  private evictExpired(t: number): boolean {
     while (this.buckets.size >= this.maxKeys) {
-      const first = this.buckets.keys().next();
-      if (first.done) break;
-      this.buckets.delete(first.value);
+      const first = this.buckets.entries().next();
+      if (first.done || first.value[1].resetAt > t) return false;
+      this.buckets.delete(first.value[0]);
     }
+    return true;
   }
 }
 
@@ -145,17 +156,25 @@ export class FailureBackoff {
     return Math.max(0, s.lastFailureAt + this.delayFor(s.failures) - t);
   }
 
-  /** Record one failure for `key`. */
-  fail(key: string): void {
+  /**
+   * Record one failure for `key`. Returns false if it could not be recorded
+   * because every tracked key failed recently (fail-closed: the caller must
+   * refuse the attempt; keys still remembered are never dropped).
+   */
+  fail(key: string): boolean {
     const t = this.now();
     const s = this.current(key, t);
     if (s) {
       s.failures++;
       s.lastFailureAt = t;
-      return;
+      // Re-inserted at the end: the map stays ordered by lastFailureAt.
+      this.state.delete(key);
+      this.state.set(key, s);
+      return true;
     }
-    if (this.state.size >= this.maxKeys) this.evict(t);
+    if (this.state.size >= this.maxKeys && !this.evictForgotten(t)) return false;
     this.state.set(key, { failures: 1, lastFailureAt: t });
+    return true;
   }
 
   /** Take back one reserved failure (the attempt never reached the password check). */
@@ -174,12 +193,13 @@ export class FailureBackoff {
     return this.state.size;
   }
 
-  private evict(t: number): void {
-    for (const [k, s] of this.state) if (t - s.lastFailureAt >= this.rule.forgetAfterMs) this.state.delete(k);
+  /** Drop forgotten keys (quiet for `forgetAfterMs`) from the front; true if there is room afterwards. */
+  private evictForgotten(t: number): boolean {
     while (this.state.size >= this.maxKeys) {
-      const first = this.state.keys().next();
-      if (first.done) break;
-      this.state.delete(first.value);
+      const first = this.state.entries().next();
+      if (first.done || t - first.value[1].lastFailureAt < this.rule.forgetAfterMs) return false;
+      this.state.delete(first.value[0]);
     }
+    return true;
   }
 }

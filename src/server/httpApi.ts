@@ -217,7 +217,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (throttled && deps.verifyChallenge && !challengePassed) return challengeRequired();
       const capWait = accountGuard.capWaitMs(emailKey, kind, kind === "unknown" && throttled && !deps.verifyChallenge);
       if (capWait > 0) return tooMany(capWait);
-      loginBackoff.fail(backoffKey);
+      // Fail-closed when the backoff table is full of recent failures.
+      if (!loginBackoff.fail(backoffKey)) return tooMany(60_000);
       let reservation: Reservation;
       try {
         reservation = accountGuard.reserve(emailKey, kind);
