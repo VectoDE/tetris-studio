@@ -1,5 +1,38 @@
 import { defineConfig } from "vitest/config";
+import type { Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
+
+/**
+ * Content-Security-Policy for the production build (no 'unsafe-inline' /
+ * 'unsafe-eval'). Injected only at build time because the Vite dev server
+ * injects inline <style> tags for HMR. frame-ancestors cannot be set via
+ * <meta>; the hosting layer must send it as a header.
+ */
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  // ipc: is the Tauri desktop bridge; harmless in browsers.
+  "connect-src 'self' ipc: http://ipc.localhost",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'none'",
+].join("; ");
+
+function cspMeta(): Plugin {
+  return {
+    name: "csp-meta",
+    apply: "build",
+    transformIndexHtml(html) {
+      return html.replace("<head>", `<head>
+    <meta http-equiv="Content-Security-Policy" content="${CSP}" />`);
+    },
+  };
+}
 
 export default defineConfig({
   base: "./",
@@ -8,6 +41,7 @@ export default defineConfig({
     outDir: "dist",
   },
   plugins: [
+    cspMeta(),
     VitePWA({
       registerType: "autoUpdate",
       includeAssets: ["favicon.svg", "apple-touch-icon.png"],

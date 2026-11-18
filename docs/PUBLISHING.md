@@ -61,20 +61,43 @@ Secrets / variables:
 - `EPIC_ORG_ID`, `EPIC_PRODUCT_ID`, `EPIC_ARTIFACT_ID` (vars)
 - `EPIC_BPT_CLIENT_ID`, `EPIC_BPT_CLIENT_SECRET` (secrets)
 
-Config: `publishing/epic/buildpatchtool.json`. CI uploads with Epic
-BuildPatchTool.
+Config: `publishing/epic/buildpatchtool.json`. The upload step is **not
+implemented yet**: the `epic-publish` job fails on purpose instead of reporting
+a fake success.
 
 ## Code signing (required before any store accepts a build)
 
 - Windows: `WINDOWS_CERT_PFX` (base64) + `WINDOWS_CERT_PASSWORD`.
 - macOS: `APPLE_CERTIFICATE` (base64 .p12) + `APPLE_CERTIFICATE_PASSWORD`,
   `APPLE_ID`, `APPLE_PASSWORD` (app-specific), `APPLE_TEAM_ID` for notarization.
-- Auto-update signing: `TAURI_SIGNING_PRIVATE_KEY` +
-  `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (generate with `tauri signer generate`),
-  then put the public key into `src-tauri/tauri.conf.json` → `plugins.updater.pubkey`.
+
+## Desktop auto-update (disabled)
+
+The launcher currently ships **without** the Tauri updater. The previous
+configuration pointed at a third-party host and carried a placeholder public
+key, so shipped clients would have polled infrastructure we do not control.
+To turn it back on, the owner has to:
+
+1. Pick an update host we control (e.g. GitHub Releases `latest.json` or a
+   Cloudflare R2 bucket behind our own domain).
+2. Generate the updater key pair locally with `tauri signer generate`, store the
+   private key and its password as the secrets `TAURI_SIGNING_PRIVATE_KEY` /
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and commit only the public key.
+3. Re-add `tauri-plugin-updater`, the `updater:default` capability and a
+   `plugins.updater` block with that endpoint and public key, and let the
+   release job generate the feed with `scripts/generate-update-feed.mjs`
+   (it refuses non-https URLs and unsigned artifacts).
+
+## Releases
+
+Releases are cut from `main` only, by pushing a signed tag `vX.Y.Z` that points
+at a commit on `main`. `release.yml` verifies that, builds the web bundle and,
+when enabled, the launcher and store jobs. There are no promotion branches.
 
 ## Web / PWA
 
-The web build (`npm run build`) is already published from `main` to
-https://dist-mpqyooff.devinapps.com and is installable as a PWA with offline
-support — no extra credentials needed.
+The web build (`npm run build`) is a static bundle that is installable as a
+PWA with offline support. It carries a strict Content-Security-Policy via
+`<meta>`; the host should additionally send `Content-Security-Policy`
+(including `frame-ancestors 'none'`), `Strict-Transport-Security` and
+`X-Content-Type-Options: nosniff` as HTTP headers.

@@ -6,11 +6,14 @@
  * JSON it expects, pairing each platform installer with its detached signature
  * (the `.sig` file Tauri emits when TAURI_SIGNING_PRIVATE_KEY is set).
  *
+ * Not used yet: the launcher ships without the updater until an update host
+ * we control and a real signing key exist (see docs/PUBLISHING.md).
+ *
  * Usage:
  *   node scripts/generate-update-feed.mjs \
  *     --version 1.0.1 \
  *     --bundle src-tauri/target/release/bundle \
- *     --base-url https://dist-mpqyooff.devinapps.com/downloads \
+ *     --base-url https://<your-own-update-host>/downloads \
  *     --out dist-feed/latest.json \
  *     --notes "Bug fixes and improvements"
  */
@@ -28,8 +31,12 @@ const baseUrl = (arg("base-url", "") || "").replace(/\/$/, "");
 const outPath = arg("out", "dist-feed/latest.json");
 const notes = arg("notes", `Tetris Studio ${version}`);
 
-if (!version) {
-  console.error("error: --version is required");
+if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+  console.error("error: --version must be a semantic version (e.g. 1.0.1)");
+  process.exit(1);
+}
+if (!baseUrl.startsWith("https://")) {
+  console.error("error: --base-url must be an https:// URL on infrastructure you control");
   process.exit(1);
 }
 
@@ -78,11 +85,13 @@ for (const file of files) {
   try {
     signature = readFileSync(sigFile, "utf8").trim();
   } catch {
-    console.warn(`warning: missing signature for ${basename(file)} (${sigFile})`);
+    // An unsigned entry would be rejected by every client, so fail the build instead.
+    console.error(`error: missing signature for ${basename(file)} (${sigFile})`);
+    process.exit(1);
   }
   platforms[platform] = {
     signature,
-    url: baseUrl ? `${baseUrl}/${basename(file)}` : basename(file),
+    url: `${baseUrl}/${encodeURIComponent(basename(file))}`,
   };
 }
 

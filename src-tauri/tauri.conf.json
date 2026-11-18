@@ -22,12 +22,30 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "img-src": "'self' data:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+        "form-action": "'none'",
+        "frame-ancestors": "'none'"
+      }
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage", "nsis", "msi", "app", "dmg"],
+    "targets": [
+      "deb",
+      "appimage",
+      "nsis",
+      "msi",
+      "app",
+      "dmg"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,15 +55,5 @@
     "category": "Game",
     "shortDescription": "Modern deterministic Tetris with online versus.",
     "longDescription": "Tetris Studio Release — a modern, deterministic Tetris with retro aesthetics, online ranked versus, seasons, progression and live-service content."
-  },
-  "plugins": {
-    "updater": {
-      "active": true,
-      "endpoints": [
-        "https://dist-mpqyooff.devinapps.com/updates/{{target}}-{{arch}}/{{current_version}}"
-      ],
-      "dialog": true,
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY"
-    }
   }
 }
