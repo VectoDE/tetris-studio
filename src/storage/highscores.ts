@@ -1,4 +1,4 @@
-import type { ModeId, RunResult } from "../modes/modes";
+import { MODES, type ModeId, type RunResult } from "../modes/modes";
 
 const KEY = "tetris-studio:highscores:v1";
 
@@ -24,7 +24,9 @@ function load(): Store {
 }
 
 function emptyStore(): Store {
-  return { marathon: [], sprint: [], ultra: [] };
+  return Object.fromEntries(
+    (Object.keys(MODES) as ModeId[]).map((id) => [id, [] as HighscoreEntry[]]),
+  ) as Store;
 }
 
 function save(store: Store): void {
@@ -34,7 +36,7 @@ function save(store: Store): void {
 
 /** Sort best-first depending on the mode's primary metric. */
 function sortFor(mode: ModeId, entries: HighscoreEntry[]): HighscoreEntry[] {
-  const byTime = mode === "sprint";
+  const byTime = MODES[mode].primary === "time";
   return [...entries].sort((a, b) => (byTime ? a.timeMs - b.timeMs : b.score - a.score));
 }
 
@@ -47,8 +49,8 @@ export function recordResult(result: RunResult): HighscoreEntry[] {
     timeMs: result.timeMs,
     date: Date.now(),
   };
-  // Sprint only counts completed 40L runs.
-  const eligible = result.mode !== "sprint" || result.cleared;
+  // Time-trial modes (Sprint, Daily) only record completed runs.
+  const eligible = MODES[result.mode].primary !== "time" || result.cleared;
   if (eligible) {
     store[result.mode] = sortFor(result.mode, [...store[result.mode], entry]).slice(0, 10);
     save(store);

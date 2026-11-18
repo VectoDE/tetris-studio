@@ -193,9 +193,17 @@ export class InputController {
       this.gamepadDasActive = false;
     }
 
+    // Only let the gamepad own soft drop while it is actually driving it, so a
+    // connected-but-idle pad doesn't cancel a keyboard-held soft drop (mirrors
+    // the gamepadDasActive guard above).
     const softDrop = pressed[13] || pad.axes[1] > 0.5;
-    if (game) game.softDropping = softDrop;
-    this.gamepadSoftDrop = softDrop;
+    if (softDrop) {
+      if (game) game.softDropping = true;
+      this.gamepadSoftDrop = true;
+    } else if (this.gamepadSoftDrop) {
+      if (game) game.softDropping = false;
+      this.gamepadSoftDrop = false;
+    }
     if (edge(0)) game?.rotate(1); // A
     if (edge(1)) game?.rotate(-1); // B
     if (edge(12)) game?.hardDrop(); // Dpad up

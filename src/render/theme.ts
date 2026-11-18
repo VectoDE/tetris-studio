@@ -8,6 +8,7 @@ export interface Theme {
   border: string;
   text: string;
   ghost: string;
+  garbage: string;
   pieces: Record<PieceType, string>;
 }
 
@@ -20,6 +21,7 @@ export const THEMES: Theme[] = [
     border: "#2a2a44",
     text: "#e6e6f0",
     ghost: "rgba(255,255,255,0.18)",
+    garbage: "#6b6b78",
     pieces: {
       I: "#31c7ef",
       J: "#5a65f0",
@@ -38,6 +40,7 @@ export const THEMES: Theme[] = [
     border: "#ff2bd6",
     text: "#f5e6ff",
     ghost: "rgba(255,43,214,0.2)",
+    garbage: "#7a7a8c",
     pieces: {
       I: "#00f0ff",
       J: "#2b6bff",
@@ -56,6 +59,7 @@ export const THEMES: Theme[] = [
     border: "#306230",
     text: "#9bbc0f",
     ghost: "rgba(139,172,15,0.25)",
+    garbage: "#306230",
     pieces: {
       I: "#9bbc0f",
       J: "#8bac0f",

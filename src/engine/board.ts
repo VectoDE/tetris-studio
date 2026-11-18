@@ -71,4 +71,31 @@ export class Board {
     }
     return rows;
   }
+
+  /** Highest occupied row index, or this.height if the board is empty. */
+  topRow(): number {
+    for (let row = 0; row < this.height; row++) {
+      if (this.grid[row].some((c) => c !== null)) return row;
+    }
+    return this.height;
+  }
+
+  /**
+   * Push `count` garbage rows up from the bottom. Each garbage row is solid
+   * except for a single hole column. Returns true if any existing block was
+   * pushed above the ceiling (a topping-out condition for the receiver).
+   */
+  addGarbageRows(count: number, holeColumn: number): boolean {
+    if (count <= 0) return false;
+    const hole = ((holeColumn % this.width) + this.width) % this.width;
+    const overflow = this.topRow() - count < 0;
+    for (let i = 0; i < count; i++) {
+      this.grid.shift();
+      const row: Cell[] = Array.from({ length: this.width }, (_, c) =>
+        c === hole ? null : ("G" as Cell),
+      );
+      this.grid.push(row);
+    }
+    return overflow;
+  }
 }

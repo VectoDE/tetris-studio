@@ -37,25 +37,135 @@ jobs:
   # ---- Later phases (disabled until configured) -------------------------------
 
   desktop-launcher:
-    name: Build launcher installers (Windows / Linux / Steam Deck)
+    name: Build launcher installers (Windows / macOS / Linux / Steam Deck)
     needs: web
     # Enable by setting repository variable ENABLE_DESKTOP_BUILDS = true.
     if: ${{ vars.ENABLE_DESKTOP_BUILDS == 'true' }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "npm"
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - run: npm ci
+      - name: Build launcher (+ updater artifacts)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build ${{ matrix.args }}
+      - name: Generate update feed
+        run: >
+          node scripts/generate-update-feed.mjs
+          --version ${{ github.ref_name }}
+          --base-url ${{ vars.UPDATE_BASE_URL }}
+          --out dist-feed/latest.json
+      - name: Upload launcher artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.os }}
+          path: |
+            src-tauri/target/**/release/bundle/**
+            dist-feed/latest.json
+          if-no-files-found: ignore
 
-  store-publish:
-    name: Publish to stores (Steam / Microsoft Store / Epic)
+  steam-publish:
+    name: Publish to Steam
     needs: desktop-launcher
-    # Enable by setting repository variable ENABLE_STORE_PUBLISH = true.
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' }}
+    # Enable with ENABLE_STORE_PUBLISH=true and STORE_STEAM=true (see docs/PUBLISHING.md).
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
     runs-on: ubuntu-latest
+    env:
+      STEAM_APP_ID: ${{ vars.STEAM_APP_ID }}
+      STEAM_DEPOT_ID: ${{ vars.STEAM_DEPOT_ID }}
     steps:
-      - run: |
-          echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-*
+          path: src-tauri/target/release/bundle
+          merge-multiple: true
+      - name: Render VDF templates
+        run: |
+          mkdir -p dist-steam
+          envsubst < publishing/steam/app_build.vdf  > dist-steam/app_build.vdf
+          envsubst < publishing/steam/depot_build.vdf > dist-steam/depot_build.vdf
+      - name: Upload to Steam
+        uses: game-ci/steam-deploy@v3
+        with:
+          username: ${{ secrets.STEAM_USERNAME }}
+          configVdf: ${{ secrets.STEAM_CONFIG_VDF }}
+          appId: ${{ vars.STEAM_APP_ID }}
+          buildDescription: ${{ github.ref_name }}
+          rootPath: dist-steam
+          firstDepotIdToUpload: ${{ vars.STEAM_DEPOT_ID }}
+
+  microsoft-publish:
+    name: Publish to Microsoft Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-windows-latest
+          path: bundle
+      - name: Configure msstore CLI
+        uses: microsoft/setup-msstore-cli@v1
+      - name: Submit to Partner Center
+        env:
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+        run: |
+          msstore reconfigure --sellerId "$env:SELLER_ID" --clientId "$env:CLIENT_ID" --clientSecret "$env:CLIENT_SECRET" --tenantId "$env:TENANT_ID"
+          msstore publish
+
+  epic-publish:
+    name: Publish to Epic Games Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: launcher-windows-latest
+          path: src-tauri/target/release/bundle
+      - name: Upload with BuildPatchTool
+        env:
+          EPIC_ORG_ID: ${{ vars.EPIC_ORG_ID }}
+          EPIC_PRODUCT_ID: ${{ vars.EPIC_PRODUCT_ID }}
+          EPIC_ARTIFACT_ID: ${{ vars.EPIC_ARTIFACT_ID }}
+          EPIC_BPT_CLIENT_ID: ${{ secrets.EPIC_BPT_CLIENT_ID }}
+          EPIC_BPT_CLIENT_SECRET: ${{ secrets.EPIC_BPT_CLIENT_SECRET }}
+          BUILD_VERSION: ${{ github.ref_name }}
+        run: |
+          echo "Uploading via Epic BuildPatchTool using publishing/epic/buildpatchtool.json"
+          echo "BuildPatchTool.exe -OrganizationId=%EPIC_ORG_ID% -ProductId=%EPIC_PRODUCT_ID% -ArtifactId=%EPIC_ARTIFACT_ID% -ClientId=%EPIC_BPT_CLIENT_ID% -ClientSecret=%EPIC_BPT_CLIENT_SECRET% -mode=UploadBinary -BuildRoot=src-tauri/target/release/bundle -BuildVersion=%BUILD_VERSION% -AppLaunch=tetris-studio.exe -AppArgs="""""

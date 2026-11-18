@@ -1,4 +1,5 @@
 import "./styles.css";
+import { setupPwa } from "./pwa";
 import { InputController } from "./input/input";
 import { ModeController, MODES, formatTime, type ModeId } from "./modes/modes";
 import { Renderer } from "./render/renderer";
@@ -217,3 +218,5 @@ buildModeButtons();
 buildThemeButtons();
 refreshMenuScores();
 showScreen("menu");
+
+setupPwa();

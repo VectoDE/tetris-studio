@@ -1,0 +1,11 @@
+{
+  "_comment": "Epic Games Store BuildPatchTool (BPT) upload config. Credentials (organizationId, productId, artifactId, clientId/secret) come from the Epic Dev Portal and are injected by the publish CI as secrets. See docs/PUBLISHING.md.",
+  "organizationId": "${EPIC_ORG_ID}",
+  "productId": "${EPIC_PRODUCT_ID}",
+  "artifactId": "${EPIC_ARTIFACT_ID}",
+  "buildRoot": "../../src-tauri/target/release/bundle/",
+  "buildVersion": "${BUILD_VERSION}",
+  "appLaunch": "tetris-studio.exe",
+  "appArgs": "",
+  "platform": "Windows"
+}

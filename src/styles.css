@@ -317,3 +317,31 @@ body.no-crt .crt-overlay {
     height: min(70vh, 520px);
   }
 }
+
+/* PWA update prompt */
+.pwa-update {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 1rem;
+  background: #11142a;
+  border: 1px solid #00e5ff;
+  border-radius: 10px;
+  color: #e8ecff;
+  font-size: 0.9rem;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  z-index: 1000;
+}
+.pwa-update button {
+  background: #00e5ff;
+  color: #04121a;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.35rem 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
