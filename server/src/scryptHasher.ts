@@ -1,7 +1,7 @@
 import { randomBytes, scrypt, timingSafeEqual, type ScryptOptions } from "node:crypto";
 import type { Hasher } from "../../src/server/accountService";
 import { ConcurrencyGate } from "../../src/server/concurrency";
-import { scryptPadding } from "../../src/server/passwordCost";
+import { deriveForVerify } from "../../src/server/passwordCost";
 
 const KEYLEN = 64;
 
@@ -21,13 +21,11 @@ const MAXMEM = 128 * 1024 * 1024;
  */
 export const HASH_GATE = new ConcurrencyGate(4, 32, "password hashing");
 
+/** Raw scrypt (no gate); callers take exactly one HASH_GATE slot per hash/verify. */
 function derive(password: string, salt: Buffer, keylen: number, opts: ScryptOptions): Promise<Buffer> {
-  return HASH_GATE.run(
-    () =>
-      new Promise<Buffer>((resolve, reject) => {
-        scrypt(password, salt, keylen, { ...opts, maxmem: MAXMEM }, (err, key) => (err ? reject(err) : resolve(key)));
-      }),
-  );
+  return new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, keylen, { ...opts, maxmem: MAXMEM }, (err, key) => (err ? reject(err) : resolve(key)));
+  });
 }
 
 interface Parsed {
@@ -58,32 +56,32 @@ function parse(stored: string): Parsed | null {
   return { N, r, p, salt: Buffer.from(parts[2], "hex"), hash: Buffer.from(parts[3], "hex") };
 }
 
-/**
- * A hash with weaker (legacy) parameters verifies faster than the current
- * ones, and the dummy hash for unknown e-mails always uses the current ones.
- * To keep "known account with an old hash" indistinguishable by timing, the
- * missing cost is spent on a throw-away derivation (see scryptPadding).
- */
-async function padToCurrentCost(password: string, parsed: Parsed): Promise<void> {
-  const pad = scryptPadding(parsed, SCRYPT_PARAMS);
-  if (!pad) return;
-  await derive(password, randomBytes(16), parsed.hash.length, pad);
-}
-
 /** Production password hasher using scrypt with a per-password random salt. */
 export const scryptHasher: Hasher = {
   async hash(password: string): Promise<string> {
     const salt = randomBytes(16);
     const { N, r, p } = SCRYPT_PARAMS;
-    const derived = await derive(password, salt, KEYLEN, { N, r, p });
+    const derived = await HASH_GATE.run(() => derive(password, salt, KEYLEN, { N, r, p }));
     return `scrypt$N=${N},r=${r},p=${p}$${salt.toString("hex")}$${derived.toString("hex")}`;
   },
 
   async verify(password: string, stored: string): Promise<boolean> {
     const parsed = parse(stored);
     if (!parsed || parsed.salt.length < 16 || parsed.hash.length < 32 || parsed.hash.length > 128) return false;
-    const derived = await derive(password, parsed.salt, parsed.hash.length, { N: parsed.N, r: parsed.r, p: parsed.p });
-    await padToCurrentCost(password, parsed);
+    // Legacy hashes are topped up to the current cost (timing), real and
+    // padding derivation share one gate slot (load shedding), see deriveForVerify.
+    const padSalt = randomBytes(16);
+    let first = true;
+    const derived = await deriveForVerify(
+      HASH_GATE,
+      (c) => {
+        const salt = first ? parsed.salt : padSalt;
+        first = false;
+        return derive(password, salt, parsed.hash.length, c);
+      },
+      { N: parsed.N, r: parsed.r, p: parsed.p },
+      SCRYPT_PARAMS,
+    );
     return derived.length === parsed.hash.length && timingSafeEqual(derived, parsed.hash);
   },
 

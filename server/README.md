@@ -31,12 +31,18 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
   or bodies are never trusted.
 - **Abuse limits:** per-IP limits on login/registration (IPv6 counted per /64
   network), failed logins back off exponentially per (e-mail, client network)
-  so nobody can lock out the owner from elsewhere, per-account limits on saves
+  so nobody can lock out the owner from elsewhere, plus a per-account limit
+  against distributed guessing (20 free failures, then at most 30 s; a solved
+  challenge such as Turnstile skips it once `verifyChallenge` is wired up).
+  Each attempt is reserved before the password check, so parallel requests
+  cannot slip through; per-account limits on saves
   and replays, per-route body limits, WebSocket `maxPayload`, origin allowlist,
   per-IP connection cap, message rate limit and heartbeat. Password hashing
   runs at most 4 at a time with a queue of 32; beyond that the API answers
   `503` (`retry-after: 1`). Logins with an old (cheaper) hash format cost the
-  same time as all others.
+  same time as all others, and every verify takes exactly one queue slot, so
+  neither timing nor `503` behaviour reveals whether an account exists.
+  Logout during a pending WebSocket `hello` is caught via a revocation epoch.
 - **Replays (`POST /replay`):** one replay per match and account (`409`
   otherwise, also enforced by a unique key). The submitted inputs must match
   the digest of the inputs the gateway applied during the match. Only then is

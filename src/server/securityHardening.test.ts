@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ConcurrencyGate, OverloadedError } from "./concurrency";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "./clientAddress";
 import { FailureBackoff } from "./rateLimit";
-import { scryptPadding } from "./passwordCost";
+import { deriveForVerify, scryptPadding } from "./passwordCost";
 import { InMemoryDatabase } from "./db";
 import {
   issueSession,
@@ -224,5 +224,51 @@ describe("db: one replay per (match, account) (B1)", () => {
     await expect(db.saveReplay({ id: "r2", matchId: "m1", accountId: "a1", inputLog: "[]", seed: 5 })).rejects.toThrow();
     await db.saveReplay({ id: "r3", matchId: "m1", accountId: "a2", inputLog: "[]", seed: 5 });
     expect((await db.getReplayFor("m1", "a1"))?.id).toBe("r1");
+  });
+});
+
+describe("deriveForVerify (B6 load shedding)", () => {
+  function countingGate() {
+    const gate = new ConcurrencyGate(4, 32);
+    let runs = 0;
+    const counted = {
+      run<T>(fn: () => Promise<T>): Promise<T> {
+        runs++;
+        return gate.run(fn);
+      },
+    };
+    return { counted, runs: () => runs };
+  }
+  const current = { N: 2 ** 15, r: 8, p: 3 };
+
+  it("takes exactly one gate slot for current and legacy hashes alike", async () => {
+    const calls: Array<{ N: number; p: number }> = [];
+    const derive = async (c: { N: number; r: number; p: number }) => {
+      calls.push({ N: c.N, p: c.p });
+      return "key";
+    };
+    const g1 = countingGate();
+    expect(await deriveForVerify(g1.counted, derive, current, current)).toBe("key");
+    expect(g1.runs()).toBe(1);
+    const g2 = countingGate();
+    expect(await deriveForVerify(g2.counted, derive, { N: 2 ** 14, r: 8, p: 1 }, current)).toBe("key");
+    expect(g2.runs()).toBe(1);
+    // Legacy: real derivation first (its result is returned), then the padding.
+    expect(calls).toEqual([
+      { N: 2 ** 15, p: 3 },
+      { N: 2 ** 14, p: 1 },
+      { N: 2 ** 14, p: 5 },
+    ]);
+  });
+
+  it("sheds load identically for every path (one queue position per verify)", async () => {
+    const gate = new ConcurrencyGate(1, 0);
+    let release!: () => void;
+    const busy = gate.run(() => new Promise<void>((r) => (release = r)));
+    const derive = async () => "k";
+    await expect(deriveForVerify(gate, derive, current, current)).rejects.toBeInstanceOf(OverloadedError);
+    await expect(deriveForVerify(gate, derive, { N: 2 ** 14, r: 8, p: 1 }, current)).rejects.toBeInstanceOf(OverloadedError);
+    release();
+    await busy;
   });
 });

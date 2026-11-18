@@ -278,3 +278,51 @@ describe("Gateway: sessions and ranked integrity (B2, B5)", () => {
     expect(results[0].inputCounts).toEqual({ alice: 2, bob: 0 });
   });
 });
+
+describe("Gateway: revocation during a pending hello (TOCTOU)", () => {
+  function deferredAuth() {
+    let resolve!: (v: { accountId: string; sessionId: string }) => void;
+    const auth = () => new Promise<{ accountId: string; sessionId: string }>((r) => (resolve = r));
+    return { auth, resolve: (accountId: string, sessionId: string) => resolve({ accountId, sessionId }) };
+  }
+
+  it("rejects the socket if its session is revoked while authenticate() is pending", async () => {
+    const d = deferredAuth();
+    const g = new Gateway({ authenticate: d.auth, now: () => 0 });
+    const s = new FakeSocket("s1");
+    g.connect(s);
+    const pending = g.message("s1", { t: "hello", version: PROTOCOL_VERSION, token: "t" });
+    g.revokeSessions(["sess-1"]);
+    d.resolve("alice", "sess-1");
+    await pending;
+    expect(s.closed).toBe(true);
+    expect(s.last()).toMatchObject({ t: "error", code: "session_revoked" });
+    expect(g.isAuthenticated("s1")).toBe(false);
+  });
+
+  it("rejects it if the whole account is signed out meanwhile", async () => {
+    const d = deferredAuth();
+    const g = new Gateway({ authenticate: d.auth, now: () => 0 });
+    const s = new FakeSocket("s1");
+    g.connect(s);
+    const pending = g.message("s1", { t: "hello", version: PROTOCOL_VERSION, token: "t" });
+    g.revokeAccount("alice");
+    d.resolve("alice", "sess-9");
+    await pending;
+    expect(s.closed).toBe(true);
+  });
+
+  it("an unrelated revocation does not affect the pending hello", async () => {
+    const d = deferredAuth();
+    const g = new Gateway({ authenticate: d.auth, now: () => 0 });
+    const s = new FakeSocket("s1");
+    g.connect(s);
+    const pending = g.message("s1", { t: "hello", version: PROTOCOL_VERSION, token: "t" });
+    g.revokeSessions(["other"]);
+    g.revokeAccount("bob");
+    d.resolve("alice", "sess-1");
+    await pending;
+    expect(s.closed).toBe(false);
+    expect(g.isAuthenticated("s1")).toBe(true);
+  });
+});

@@ -49,6 +49,12 @@ export interface ApiDeps {
   /** SHA-256 hex; defaults to `tokens.hashToken` (also SHA-256). */
   digest?: (text: string) => Promise<string>;
   replayGuard?: ReplayGuard;
+  /**
+   * Optional human check (e.g. Turnstile siteverify). When set, a login that
+   * hit the per-account limit may proceed with a valid `challengeToken`, and
+   * the 429 answer says `challenge: "required"`.
+   */
+  verifyChallenge?: (token: string, ip: string) => Promise<boolean>;
   log?: (msg: string, err?: unknown) => void;
 }
 
@@ -97,6 +103,15 @@ const busy = (): ApiResponse => json(503, { ok: false, reason: "busy" }, { "retr
  */
 export const LOGIN_BACKOFF = { freeFailures: 3, baseDelayMs: 1000, maxDelayMs: 15 * 60_000, forgetAfterMs: 60 * 60_000 };
 
+/**
+ * Failed logins per account (e-mail) from anywhere: bounds distributed
+ * guessing from many addresses. Higher threshold (20 free) and a low cap
+ * (30 s), so a targeted lockout costs the owner at most 30 s; with a
+ * configured challenge (e.g. Cloudflare Turnstile, `verifyChallenge`) a
+ * solved challenge skips this limit entirely.
+ */
+export const LOGIN_ACCOUNT_BACKOFF = { freeFailures: 20, baseDelayMs: 1000, maxDelayMs: 30_000, forgetAfterMs: 60 * 60_000 };
+
 function parseJson(body: string): Record<string, unknown> | null {
   try {
     const v: unknown = JSON.parse(body);
@@ -114,6 +129,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
   ) as Record<keyof typeof RULES, RateLimiter>;
 
   const loginBackoff = new FailureBackoff(LOGIN_BACKOFF, now);
+  const accountBackoff = new FailureBackoff(LOGIN_ACCOUNT_BACKOFF, now);
   const replayGuard = deps.replayGuard ?? createReplayGuard();
   const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
   const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
@@ -162,14 +178,30 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (!b) return json(400, { ok: false, reason: "bad_request" });
       const emailKey = typeof b.email === "string" ? b.email.normalize("NFKC").trim().toLowerCase().slice(0, 254) : "";
       const backoffKey = emailKey + "|" + ip;
-      const wait = loginBackoff.retryAfterMs(backoffKey);
+      let wait = loginBackoff.retryAfterMs(backoffKey);
       if (wait > 0) return tooMany(wait);
-      const out = await login(deps.db, deps.hasher, b.email, b.password);
-      if (!out.ok) {
-        loginBackoff.fail(backoffKey);
-        return json(401, { ok: false, reason: "invalid_credentials" });
+      const accountWait = accountBackoff.retryAfterMs(emailKey);
+      if (accountWait > 0) {
+        const token = typeof b.challengeToken === "string" && b.challengeToken.length <= 4096 ? b.challengeToken : null;
+        if (!deps.verifyChallenge || !token || !(await deps.verifyChallenge(token, ip))) {
+          return json(
+            429,
+            { ok: false, reason: "rate_limited", ...(deps.verifyChallenge ? { challenge: "required" } : {}) },
+            { "retry-after": String(Math.max(1, Math.ceil(accountWait / 1000))) },
+          );
+        }
+        // The challenge check awaited: re-check the per-network backoff.
+        wait = loginBackoff.retryAfterMs(backoffKey);
+        if (wait > 0) return tooMany(wait);
       }
+      // Reserve the attempt as a failure BEFORE awaiting the password check,
+      // so parallel requests cannot all pass the backoff; undone on success.
+      loginBackoff.fail(backoffKey);
+      accountBackoff.fail(emailKey);
+      const out = await login(deps.db, deps.hasher, b.email, b.password);
+      if (!out.ok) return json(401, { ok: false, reason: "invalid_credentials" });
       loginBackoff.reset(backoffKey);
+      accountBackoff.reset(emailKey);
       const session = await issueSession(deps.db, deps.tokens, out.accountId, now());
       revoked({ sessionIds: session.evicted });
       return json(200, { ok: true, accountId: out.accountId, token: session.token, expiresAt: session.expiresAt }, {

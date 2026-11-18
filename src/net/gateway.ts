@@ -96,6 +96,31 @@ export class Gateway {
   private rematchLimit: { max: number; windowMs: number };
   /** Start times of recent ranked pairings, keyed by the sorted account pair. */
   private rankedPairs = new Map<string, number[]>();
+  /**
+   * Revocation epoch: bumped on every revokeSessions/revokeAccount. A hello
+   * remembers the epoch before awaiting authenticate() and afterwards checks
+   * whether its session or account was revoked in the meantime (TOCTOU).
+   */
+  private revocationEpoch = 0;
+  private revokedSessionAt = new Map<string, number>();
+  private revokedAccountAt = new Map<string, number>();
+
+  private noteRevocation(map: Map<string, number>, key: string): void {
+    map.delete(key);
+    map.set(key, this.revocationEpoch);
+    // Only revocations that overlap an in-flight hello matter; keep the newest.
+    while (map.size > 10_000) {
+      const first = map.keys().next();
+      if (first.done) break;
+      map.delete(first.value);
+    }
+  }
+
+  private revokedSince(epoch: number, identity: AuthIdentity): boolean {
+    const s = identity.sessionId !== undefined ? this.revokedSessionAt.get(identity.sessionId) : undefined;
+    const a = this.revokedAccountAt.get(identity.accountId);
+    return (s !== undefined && s > epoch) || (a !== undefined && a > epoch);
+  }
   private loadRating: (accountId: string) => Promise<number>;
   private countdownMs: number;
 
@@ -124,6 +149,8 @@ export class Gateway {
   /** Close every socket that authenticated with one of these sessions (logout). */
   revokeSessions(sessionIds: Iterable<string>): number {
     const ids = new Set(sessionIds);
+    this.revocationEpoch++;
+    for (const id of ids) this.noteRevocation(this.revokedSessionAt, id);
     let n = 0;
     for (const conn of [...this.conns.values()]) {
       if (conn.sessionId && ids.has(conn.sessionId)) {
@@ -137,6 +164,8 @@ export class Gateway {
 
   /** Close every socket of an account ("sign out everywhere"). */
   revokeAccount(accountId: string): number {
+    this.revocationEpoch++;
+    this.noteRevocation(this.revokedAccountAt, accountId);
     let n = 0;
     for (const conn of [...this.conns.values()]) {
       if (conn.accountId === accountId) {
@@ -207,6 +236,7 @@ export class Gateway {
       return;
     }
     conn.authPending = true;
+    const epochBefore = this.revocationEpoch;
     let identity: AuthIdentity | null = null;
     try {
       const out = await this.authenticate(token);
@@ -218,8 +248,13 @@ export class Gateway {
     conn.authPending = false;
     // The socket may have gone away while we were waiting.
     if (this.conns.get(socketId) !== conn) return;
-    if (!accountId) {
+    if (!accountId || !identity) {
       this.reject(conn, "unauthorized", "invalid or expired session");
+      return;
+    }
+    // Logout / sign-out-everywhere while authenticate() was pending.
+    if (this.revocationEpoch !== epochBefore && this.revokedSince(epochBefore, identity)) {
+      this.reject(conn, "session_revoked", "the session was signed out");
       return;
     }
     if (this.socketByAccount.has(accountId)) {

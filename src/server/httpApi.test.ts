@@ -104,6 +104,53 @@ describe("httpApi: authentication", () => {
     expect(owner.status).toBe(200);
   });
 
+  it("parallel guesses cannot slip past the backoff (attempt reserved before the check)", async () => {
+    const { call } = setup();
+    await registerAndLogin(call, "a@b.com", "alice");
+    const out = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email: "a@b.com", password: "p" + i }) }),
+      ),
+    );
+    expect(out.filter((r) => r.status === 401)).toHaveLength(4);
+    expect(out.filter((r) => r.status === 429)).toHaveLength(6);
+  });
+
+  it("limits distributed guessing per account, capped at 30 s", async () => {
+    const { call, advance } = setup();
+    await registerAndLogin(call, "a@b.com", "alice");
+    const guess = (i: number) =>
+      call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
+    const statuses: number[] = [];
+    for (let i = 1; i <= 25; i++) statuses.push((await guess(i)).status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(21);
+    expect(statuses.slice(21)).toEqual([429, 429, 429, 429]);
+    // Many more failures (spread over time) never push the wait beyond 30 s.
+    for (let i = 0; i < 20; i++) {
+      advance(30_000);
+      await guess(100 + i);
+    }
+    const blocked = await guess(200);
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers?.["retry-after"])).toBeLessThanOrEqual(30);
+    expect(blocked.body).not.toHaveProperty("challenge");
+  });
+
+  it("a solved challenge lets the owner past the per-account limit", async () => {
+    const { call } = setup({ verifyChallenge: async (token) => token === "human" });
+    await registerAndLogin(call, "a@b.com", "alice");
+    for (let i = 1; i <= 22; i++) {
+      await call({ method: "POST", path: "/auth/login", ip: `198.51.100.${i}`, body: JSON.stringify({ email: "a@b.com", password: "g" + i }) });
+    }
+    const owner = (extra: Record<string, string>) =>
+      call({ method: "POST", path: "/auth/login", ip: "203.0.113.9", body: JSON.stringify({ email: "a@b.com", password: "supersecret", ...extra }) });
+    const without = await owner({});
+    expect(without.status).toBe(429);
+    expect(without.body).toMatchObject({ challenge: "required" });
+    expect((await owner({ challengeToken: "bot" })).status).toBe(429);
+    expect((await owner({ challengeToken: "human" })).status).toBe(200);
+  });
+
   it("successful logins do not count towards the backoff", async () => {
     const { call } = setup();
     await registerAndLogin(call, "a@b.com", "alice");
