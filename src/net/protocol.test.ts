@@ -41,4 +41,15 @@ describe("protocol", () => {
   it("parses topout", () => {
     expect(parseClientMessage(JSON.stringify({ t: "topout" }))).toEqual({ t: "topout" });
   });
+
+  it("validates room codes, counters and sizes", () => {
+    expect(parseClientMessage(JSON.stringify({ t: "queue", kind: "custom", roomCode: "ABCD12" }))).toMatchObject({ roomCode: "ABCD12" });
+    expect(parseClientMessage(JSON.stringify({ t: "queue", kind: "custom", roomCode: "x".repeat(10_000) }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "queue", kind: "custom", roomCode: "<script>" }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "input", seq: 1, frame: 1.5, action: "left" }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "input", seq: -1, frame: 1, action: "left" }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "ping", ts: "now" }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "hello", version: 1, token: "x".repeat(500) }))).toBeNull();
+    expect(parseClientMessage(JSON.stringify({ t: "ping", ts: 1, pad: "x".repeat(5000) }))).toBeNull();
+  });
 });

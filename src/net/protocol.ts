@@ -57,11 +57,23 @@ const INPUT_ACTIONS = new Set<InputAction>([
 const QUEUE_KINDS = new Set<QueueKind>(["ranked", "casual", "custom"]);
 const TSPINS = new Set(["none", "mini", "full"]);
 
+/** Largest raw client message the gateway accepts (also the WebSocket maxPayload). */
+export const MAX_CLIENT_MESSAGE_BYTES = 4096;
+/** Room codes: short, URL-safe, case-sensitive. */
+export const ROOM_CODE_RE = /^[A-Za-z0-9_-]{4,16}$/;
+const MAX_TOKEN_LENGTH = 128;
+/** Upper bound for frame / sequence counters (about 9.9 hours at 60 fps). */
+const MAX_COUNTER = 60 * 60 * 60 * 10 - 1;
+
+function isInt(v: unknown, min: number, max: number): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
+}
+
 function parseClear(v: unknown): ClearReport | null {
   if (!isObj(v)) return null;
-  if (typeof v.lines !== "number" || v.lines < 0 || v.lines > 4) return null;
+  if (!isInt(v.lines, 0, 4)) return null;
   if (typeof v.tSpin !== "string" || !TSPINS.has(v.tSpin)) return null;
-  if (typeof v.combo !== "number" || typeof v.backToBack !== "boolean") return null;
+  if (!isInt(v.combo, 0, 100) || typeof v.backToBack !== "boolean") return null;
   return {
     lines: v.lines,
     tSpin: v.tSpin as ClearReport["tSpin"],
@@ -81,6 +93,7 @@ function isObj(v: unknown): v is Record<string, unknown> {
 
 /** Parse + validate an untrusted client message; returns null if malformed. */
 export function parseClientMessage(raw: string): ClientMessage | null {
+  if (typeof raw !== "string" || raw.length > MAX_CLIENT_MESSAGE_BYTES) return null;
   let data: unknown;
   try {
     data = JSON.parse(raw);
@@ -91,17 +104,19 @@ export function parseClientMessage(raw: string): ClientMessage | null {
 
   switch (data.t) {
     case "hello":
-      if (typeof data.version !== "number") return null;
+      if (!isInt(data.version, 0, 1_000_000)) return null;
+      if (data.token !== undefined && (typeof data.token !== "string" || data.token.length > MAX_TOKEN_LENGTH)) return null;
       return { t: "hello", version: data.version, token: typeof data.token === "string" ? data.token : undefined };
     case "queue":
       if (!QUEUE_KINDS.has(data.kind as QueueKind)) return null;
+      if (data.roomCode !== undefined && (typeof data.roomCode !== "string" || !ROOM_CODE_RE.test(data.roomCode))) return null;
       return { t: "queue", kind: data.kind as QueueKind, roomCode: typeof data.roomCode === "string" ? data.roomCode : undefined };
     case "cancelQueue":
       return { t: "cancelQueue" };
     case "ready":
       return { t: "ready" };
     case "input":
-      if (typeof data.seq !== "number" || typeof data.frame !== "number") return null;
+      if (!isInt(data.seq, 0, MAX_COUNTER) || !isInt(data.frame, 0, MAX_COUNTER)) return null;
       if (!INPUT_ACTIONS.has(data.action as InputAction)) return null;
       return { t: "input", seq: data.seq, frame: data.frame, action: data.action as InputAction };
     case "clear": {
@@ -113,7 +128,7 @@ export function parseClientMessage(raw: string): ClientMessage | null {
     case "resign":
       return { t: "resign" };
     case "ping":
-      if (typeof data.ts !== "number") return null;
+      if (typeof data.ts !== "number" || !Number.isFinite(data.ts)) return null;
       return { t: "ping", ts: data.ts };
     default:
       return null;
