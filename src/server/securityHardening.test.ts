@@ -314,7 +314,7 @@ describe("AccountLoginGuard bookkeeping", () => {
     let t = 0;
     const g = new AccountLoginGuard(() => t, async () => undefined, { ...LOGIN_LIMITS, maxAccounts: 2 });
     g.reserve("old", "unknown");
-    t = 30 * 60_000;
+    t = 50 * 60_000; // within the 15-minute threshold window of the check below
     for (let i = 0; i < LOGIN_LIMITS.threshold; i++) g.reserve("victim", "unknown");
     expect(() => g.reserve("new1", "unknown")).toThrow(LoginGuardFullError);
     t = 60 * 60_000 + 1; // "old" is cold now, the victim is not
