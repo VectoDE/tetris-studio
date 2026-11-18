@@ -137,7 +137,9 @@ jobs:
         env:
           TAURI_ARGS: ${{ matrix.args }}
         shell: bash
-        run: npx tauri build $TAURI_ARGS
+        run: |
+          read -ra extra <<< "$TAURI_ARGS"
+          npx tauri build "${extra[@]}"
       - name: Upload launcher artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
