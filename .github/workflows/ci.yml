@@ -32,7 +32,8 @@ jobs:
         with:
           node-version: "24"
           cache: "npm"
-      - run: npm ci
+      # Same as the release build: no install scripts (see release.yml).
+      - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -55,8 +56,8 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             server/package-lock.json
-      - run: npm ci
-      - run: npm ci
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
         working-directory: server
       - run: npm run typecheck
         working-directory: server

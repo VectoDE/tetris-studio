@@ -53,7 +53,11 @@ jobs:
           node-version: "24"
           # No dependency cache in release builds (cache poisoning).
           package-manager-cache: false
-      - run: npm ci
+      # No install scripts: the only packages with one are fsevents (optional,
+      # macOS file watcher, unused by the build) and esbuild (postinstall only
+      # checks its platform binary, shipped as an optional dependency).
+      # Nothing needs a rebuild; tests and build below prove it.
+      - run: npm ci --ignore-scripts
       - run: npm test
       - name: Build (CSP connect-src includes the gateway from vars.GATEWAY_URL)
         env:
@@ -133,7 +137,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
-      - run: npm ci
+      # No install scripts: the only packages with one are fsevents (optional,
+      # macOS file watcher, unused by the build) and esbuild (postinstall only
+      # checks its platform binary, shipped as an optional dependency).
+      # Nothing needs a rebuild; tests and build below prove it.
+      - run: npm ci --ignore-scripts
       # The auto-updater is disabled until we have our own update host and key
       # (docs/PUBLISHING.md), so no update feed is generated here.
       - name: Build launcher
