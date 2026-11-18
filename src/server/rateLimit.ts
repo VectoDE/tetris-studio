@@ -89,3 +89,89 @@ export class TokenBucket {
     return true;
   }
 }
+
+export interface BackoffRule {
+  /** Failures allowed before any delay applies. */
+  freeFailures: number;
+  /** Delay after the first counted failure; doubles with every further one. */
+  baseDelayMs: number;
+  maxDelayMs: number;
+  /** A key with no failure for this long starts from zero again. */
+  forgetAfterMs: number;
+}
+
+interface FailureState {
+  failures: number;
+  lastFailureAt: number;
+}
+
+/**
+ * Exponential backoff on failures only (e.g. wrong passwords). Successful
+ * attempts never count, and the caller chooses the key, so a login lockout can
+ * be scoped to (e-mail, client network): an attacker elsewhere cannot lock the
+ * real owner out of their account.
+ */
+export class FailureBackoff {
+  private state = new Map<string, FailureState>();
+
+  constructor(
+    private readonly rule: BackoffRule,
+    private readonly now: () => number = () => Date.now(),
+    private readonly maxKeys = 100_000,
+  ) {}
+
+  private current(key: string, t: number): FailureState | null {
+    const s = this.state.get(key);
+    if (!s) return null;
+    if (t - s.lastFailureAt >= this.rule.forgetAfterMs) {
+      this.state.delete(key);
+      return null;
+    }
+    return s;
+  }
+
+  /** Delay in ms imposed by the failures so far (0 while within the free allowance). */
+  delayFor(failures: number): number {
+    const counted = failures - this.rule.freeFailures;
+    if (counted <= 0) return 0;
+    return Math.min(this.rule.maxDelayMs, this.rule.baseDelayMs * 2 ** Math.min(30, counted - 1));
+  }
+
+  /** Milliseconds until `key` may try again (0 = allowed now). */
+  retryAfterMs(key: string): number {
+    const t = this.now();
+    const s = this.current(key, t);
+    if (!s) return 0;
+    return Math.max(0, s.lastFailureAt + this.delayFor(s.failures) - t);
+  }
+
+  /** Record one failure for `key`. */
+  fail(key: string): void {
+    const t = this.now();
+    const s = this.current(key, t);
+    if (s) {
+      s.failures++;
+      s.lastFailureAt = t;
+      return;
+    }
+    if (this.state.size >= this.maxKeys) this.evict(t);
+    this.state.set(key, { failures: 1, lastFailureAt: t });
+  }
+
+  reset(key: string): void {
+    this.state.delete(key);
+  }
+
+  size(): number {
+    return this.state.size;
+  }
+
+  private evict(t: number): void {
+    for (const [k, s] of this.state) if (t - s.lastFailureAt >= this.rule.forgetAfterMs) this.state.delete(k);
+    while (this.state.size >= this.maxKeys) {
+      const first = this.state.keys().next();
+      if (first.done) break;
+      this.state.delete(first.value);
+    }
+  }
+}
