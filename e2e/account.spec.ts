@@ -73,13 +73,28 @@ test.describe("account flows", () => {
     await expect(page.getByRole("alert")).toContainText("not confirmed yet");
 
     const link = await mailedLink(email, "verify");
+    // R6-L1: opening the link alone sends nothing (mail scanners).
+    const verifyCalls: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && r.url().endsWith("/auth/verify")) verifyCalls.push(r.url());
+    });
     await page.goto(link);
+    await expect(page.getByText("Only confirm if you created this account yourself.")).toBeVisible();
+    await expectNoTokenInUrl(page);
+    await page.waitForTimeout(1000);
+    expect(verifyCalls).toEqual([]);
+    await login(page, email, PASSWORD);
+    await expect(page.getByRole("alert")).toContainText("not confirmed yet");
+    await page.goto(link);
+    await page.getByRole("button", { name: "Confirm e-mail address" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("E-mail address confirmed");
+    expect(verifyCalls).toHaveLength(1);
     await expect(page).toHaveURL(/\/account\/verify$/);
     await expectNoTokenInUrl(page);
 
     // The link works once.
     await page.goto(link);
+    await page.getByRole("button", { name: "Confirm e-mail address" }).click();
     await expect(page.getByRole("alert")).toHaveText("This link is invalid, has expired or was already used.");
     await expectNoTokenInUrl(page);
 
@@ -105,6 +120,7 @@ test.describe("account flows", () => {
     const email = `e2e-${unique()}@example.com`;
     await register(page, email, `e2e_${unique()}`);
     await page.goto(await mailedLink(email, "verify"));
+    await page.getByRole("button", { name: "Confirm e-mail address" }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText("E-mail address confirmed");
 
     await page.goto("/account/login");
@@ -140,6 +156,7 @@ test.describe("account flows", () => {
   test("invalid and incomplete links show an error and leave no token in the URL", async ({ page }) => {
     const bogus = "0".repeat(64);
     await page.goto(`/account/verify#token=${bogus}`);
+    await page.getByRole("button", { name: "Confirm e-mail address" }).click();
     await expect(page.getByRole("alert")).toHaveText("This link is invalid, has expired or was already used.");
     await expectNoTokenInUrl(page);
 

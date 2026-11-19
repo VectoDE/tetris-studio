@@ -82,6 +82,8 @@ const en = {
 
   "verify.title": "Confirm your e-mail address",
   "verify.working": "Confirming your e-mail address …",
+  "verify.intro": "Only confirm if you created this account yourself.",
+  "verify.submit": "Confirm e-mail address",
   "verify.doneTitle": "E-mail address confirmed",
   "verify.done": "Thank you. Your account is ready, you can sign in now.",
 
@@ -165,6 +167,8 @@ const de: Record<MessageKey, string> = {
 
   "verify.title": "E-Mail-Adresse bestätigen",
   "verify.working": "Deine E-Mail-Adresse wird bestätigt …",
+  "verify.intro": "Nur bestätigen, wenn du dieses Konto selbst angelegt hast.",
+  "verify.submit": "E-Mail-Adresse bestätigen",
   "verify.doneTitle": "E-Mail-Adresse bestätigt",
   "verify.done": "Danke. Dein Konto ist bereit, du kannst dich jetzt anmelden.",
 

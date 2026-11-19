@@ -469,15 +469,35 @@ export function createAccountPages(deps: AccountPagesDeps): { render(page: Accou
       f.setLinks(pageLink("login", "nav.login"), pageLink("register", "nav.register"));
       return;
     }
-    f.status.textContent = t("verify.working");
-    void deps.api.verify(token).then((r) => {
-      if (r.ok) {
-        done(f, "verify.doneTitle", t("verify.done"), pageLink("login", "nav.login"));
-        return;
-      }
-      f.showError(errorText(r.error));
-      f.setLinks(pageLink("login", "nav.login"), pageLink("register", "nav.register"));
+    // R6-L1: nothing is sent on load. Mail scanners that open links with
+    // JavaScript would otherwise confirm an account a stranger registered
+    // with this address. The token stays in memory (the fragment is already
+    // gone from the URL) until the owner clicks.
+    const button = h("button", { type: "submit", class: "primary" }, t("verify.submit"));
+    const el = h("form", { class: "account-form" }, h("p", { class: "account-intro" }, t("verify.intro")), button);
+    let pending = false;
+    el.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      if (pending) return;
+      pending = true;
+      button.disabled = true;
+      f.clearMessages();
+      f.status.textContent = t("verify.working");
+      void deps.api.verify(token).then((r) => {
+        if (r.ok) {
+          done(f, "verify.doneTitle", t("verify.done"), pageLink("login", "nav.login"));
+          return;
+        }
+        if (r.error.kind === "invalid_token") el.remove();
+        else {
+          pending = false;
+          button.disabled = false;
+        }
+        f.showError(errorText(r.error));
+        f.setLinks(pageLink("login", "nav.login"), pageLink("register", "nav.register"));
+      });
     });
+    f.body.append(el);
   }
 
   const TITLES: Record<AccountPage, [MessageKey, MessageKey | null]> = {
