@@ -1,0 +1,47 @@
+name: web lockfile update (temporary)
+
+# One-off helper for issue #18: adds Playwright and axe (end-to-end tests of
+# the account pages) as dev dependencies of the web package. No local install
+# on the maintainer machine, so the lockfile is generated here. No write
+# access, no install scripts: package.json and package-lock.json are uploaded
+# as an artifact and committed by hand. Removed again in the follow-up commit.
+on:
+  push:
+    branches: [consolidate/main]
+    paths: [.github/workflows/lockfile-update.yml]
+
+permissions: {}
+
+jobs:
+  update:
+    name: npm install @playwright/test @axe-core/playwright (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Add Playwright and axe
+        run: |
+          set -euo pipefail
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-dev @playwright/test @axe-core/playwright
+          git diff -- package.json
+          npm view @playwright/test version time.modified maintainers --json
+          npm view @axe-core/playwright version time.modified maintainers --json
+          npm ls --package-lock-only @playwright/test @axe-core/playwright axe-core
+      - name: Audit (informational)
+        run: npm audit --audit-level=high || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-lock
+          path: |
+            package.json
+            package-lock.json
+          if-no-files-found: error
+          retention-days: 3
