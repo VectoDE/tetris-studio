@@ -11,7 +11,11 @@ USE tetris;
 
 CREATE TABLE IF NOT EXISTS accounts (
   id           CHAR(36)     NOT NULL,
-  email        VARCHAR(255) NOT NULL,
+  -- Stored normalised (NFKC, lower case) by accountService and compared byte
+  -- for byte: the database default utf8mb4_unicode_ci would treat look-alikes
+  -- such as "ci@" and "cí@" as one address while the per-account login limits
+  -- keep them apart (migration 003).
+  email        VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   username     VARCHAR(32)  NOT NULL,
   password_hash VARCHAR(255) NOT NULL,
   -- Raised by "sign out everywhere" and password changes; device tokens of

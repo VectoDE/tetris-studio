@@ -173,7 +173,8 @@ export class InMemoryDatabase implements Database {
 
   async createAccount(a: Account): Promise<void> {
     // Mirrors the UNIQUE keys on accounts.email / accounts.username in MySQL
-    // (utf8mb4_unicode_ci compares case-insensitively).
+    // (username: utf8mb4_unicode_ci; email: utf8mb4_bin on the already
+    // normalised, lower-case address, so lower-casing here matches it).
     if (this.emailIndex.has(a.email.toLowerCase())) {
       throw new Error("email already registered");
     }

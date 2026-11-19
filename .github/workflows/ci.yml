@@ -117,6 +117,8 @@ jobs:
           git show "$LEGACY_SCHEMA_REV:src/server/schema.sql" | docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/001-replay-unique-ranked-guards.sql
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/002-device-token-generation.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/003-email-binary-collation.sql
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW FULL COLUMNS FROM accounts LIKE 'email'" | grep -w utf8mb4_bin >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW CREATE TABLE replays\G" | grep uq_replays_match_account >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM match_players LIKE 'input_digest'" | grep input_digest >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM accounts LIKE 'device_generation'" | grep device_generation >/dev/null

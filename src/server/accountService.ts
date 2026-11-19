@@ -24,7 +24,13 @@ export type RegisterResult =
   | { ok: true }
   | { ok: false; reason: "invalid" | "username_taken" };
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/**
+ * No whitespace and no "other" code points (\p{C}: control, format such as
+ * zero-width space or soft hyphen, private use, unassigned). Invisible
+ * characters would let one address be written in many ways that look alike
+ * but are different keys for the per-account login limits.
+ */
+const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+\.[^\s@\p{C}]+$/u;
 const USERNAME_RE = /^[\p{L}\p{N}_.-]{3,32}$/u;
 export const MIN_PASSWORD_LENGTH = 8;
 /** Upper bound keeps a single hash computation cheap and bounded. */
