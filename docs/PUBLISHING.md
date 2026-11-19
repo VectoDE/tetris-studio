@@ -19,6 +19,15 @@ is passed to `tauri build --config`). Without it, both builds only allow
 `'self'`, so the clients cannot open a multiplayer connection. Only `wss://` is
 accepted (`ws://` for localhost during development).
 
+The account pages call the HTTP API of the same server; its `https://` origin
+is derived from `GATEWAY_URL` and also added to `connect-src`. Set the
+optional repository variable `API_URL` (https) when the API runs elsewhere,
+and `BASE_PATH` (e.g. `/game/`) when the web build is served below a path.
+The host of the web build must serve `index.html` for every path below
+`/account/` (SPA fallback, see the main README). Both CSPs allow
+`https://challenges.cloudflare.com` in `script-src` and `frame-src` for the
+Turnstile widget, nothing else.
+
 ## Achievements (single source of truth)
 
 Internal achievement codes are defined in `src/progression/achievements.ts`.

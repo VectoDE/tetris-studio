@@ -34,6 +34,54 @@ npm run typecheck  # tsc --noEmit
 
 Then open the printed local URL and press **PLAY**.
 
+## Account pages
+
+The client has pages for the account API of the multiplayer server
+(`server/README.md`): sign in, create an account, forgot password, new
+password and confirm e-mail, under `/account/login`, `/account/register`,
+`/account/forgot`, `/account/reset` and `/account/verify`. The main menu
+links to them (**Account**). Texts are German or English, picked from the
+browser languages (English otherwise).
+
+- **Server address:** taken from `GATEWAY_URL` at build time
+  (`wss://play.example.com` becomes `https://play.example.com`; `ws://` is
+  accepted for localhost only). Set `API_URL` (https) when the HTTP API runs
+  elsewhere. Both origins go into the CSP `connect-src`. Without either, the
+  pages say that accounts are not available in this build.
+- **Server side:** the web client's origin must be on the server's
+  `ALLOWED_ORIGINS` (CORS), and `ACCOUNT_LINK_BASE` must be the client's
+  public URL, so the e-mail links open these pages.
+- **Hosting (SPA fallback):** the web host must answer every path below
+  `/account/` with `index.html` (status 200), otherwise the links from the
+  e-mails end in a 404. Examples: nginx `try_files $uri $uri/ /index.html;`,
+  Caddy `try_files {path} /index.html`, Cloudflare Pages / Netlify a rewrite
+  `/account/*  /index.html  200`. `vite dev` and `vite preview` do this
+  already, and the installed PWA serves the cached `index.html` for these
+  paths (`navigateFallback`).
+- **Sub-path hosting:** the build uses absolute asset paths. To serve it
+  below a path, build with `BASE_PATH=/game/` and set
+  `ACCOUNT_LINK_BASE=https://host/game` on the server.
+- **Tokens:** the session token is kept in `sessionStorage` (gone with the
+  tab), the device token of the login limits in `localStorage`. Links carry
+  their one-time token in the URL fragment; the page removes it from the
+  address bar before anything else, and `<meta name="referrer"
+  content="no-referrer">` keeps it out of `Referer` headers.
+- **Human check:** when the server asks for it on a throttled login
+  (`challenge: "required"` with a site key), the page loads Cloudflare
+  Turnstile on demand and sends the login again with its token. The CSP
+  allows `https://challenges.cloudflare.com` in `script-src` and `frame-src`
+  only.
+- **Accessibility:** visible labels, `autocomplete` hints, errors announced
+  in live regions and tied to their fields, focus on the heading after
+  navigation and on the first error after a failed submit, keyboard only,
+  `prefers-reduced-motion` respected. Checked with axe (WCAG 2.2 A/AA) in CI.
+- **Tests:** unit tests in `src/account/*.test.ts`; end-to-end tests in
+  `e2e/` (Playwright, axe) run in CI only (`.github/workflows/e2e.yml`)
+  against the gateway image and MySQL. Locally, with a gateway on
+  `ws://127.0.0.1:8080` that allows `http://127.0.0.1:4173`:
+  `GATEWAY_URL=ws://127.0.0.1:8080 npm run build && npx playwright install chromium && npx playwright test`
+  (`E2E_GATEWAY_CONTAINER` names the gateway's Docker container).
+
 ## Controls
 
 | Action | Keys |

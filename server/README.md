@@ -54,9 +54,30 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
     10 min), which frees the address and the username.
   - At most 5 account e-mails per address and hour; more are dropped
     silently (no mail bombing via registration or reset).
-  - Not covered yet: the web client has no pages for `/account/verify`,
-    `/account/reset` and `/account/forgot` (no client uses the account API
-    so far), and the e-mails are English only.
+  - The web client has pages for every link (`/account/verify`,
+    `/account/reset`, `/account/forgot`, plus `/account/login` and
+    `/account/register`); see "Account pages" in the main README. The page
+    reads the token from the fragment, removes it from the address bar at
+    once (`history.replaceState`) and sends no `Referer`.
+- **CORS** (`src/server/cors.ts`): the web client calls the API from its
+  own origin, so the HTTP API answers cross-origin requests, but only for
+  origins on `ALLOWED_ORIGINS` (the same list as for WebSockets):
+  - Allowed origin: `Access-Control-Allow-Origin` with exactly that origin
+    (never `*`; `null` is never allowed), `Vary: Origin`, and
+    `Access-Control-Expose-Headers: retry-after` so the client can say when
+    to retry.
+  - Preflight (`OPTIONS`): `204` with `Access-Control-Allow-Methods: GET, POST`,
+    `Access-Control-Allow-Headers: content-type, authorization` and
+    `Access-Control-Max-Age: 600`. A preflight asking for another method or
+    header gets no CORS headers, so the browser stops the request.
+  - No `Access-Control-Allow-Credentials`: sessions are bearer tokens in the
+    `authorization` header, never cookies.
+  - Unknown origins get no CORS headers at all (only `Vary: Origin`).
+    Clients without `Origin` (desktop launcher, curl) are not affected.
+  - Preflights count against a limit of 120 per minute and IPv4 address /
+    IPv6 /64 (`429` with `retry-after` beyond).
+  - Production: add the HTTPS origin of the web client, e.g.
+    `ALLOWED_ORIGINS=https://play.example.com,tauri://localhost,http://tauri.localhost,https://tauri.localhost`.
 - **Authorisation:** every account-bound route (`/save`, `POST /replay`, the
   WebSocket `hello`) derives the account id from the token. Account ids in URLs
   or bodies are never trusted.
@@ -125,7 +146,7 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP + WebSocket port |
 | `DATABASE_URL` | unset (in-memory) | `mysql://user:pass@host:3306/tetris`; required when `NODE_ENV=production` |
-| `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket |
+| `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket and to call the HTTP API cross-origin (CORS, see "Security model"). Must contain the origin of the web client. |
 | `DEVICE_TOKEN_SECRET` | random per process | Secret (at least 32 characters) for device tokens of the login limits. Without it devices count as unknown again after every restart. Keep it in the secret store, never in the repository. |
 | `SMTP_HOST` | unset (development: e-mails go to the log) | SMTP server for the account e-mails. Required with `NODE_ENV=production`; without it the gateway does not start. |
 | `SMTP_PORT` / `SMTP_SECURE` | `587` / `true` on port 465 | 587: STARTTLS is required; 465: implicit TLS. Certificates are always checked, TLS 1.2 minimum. |
