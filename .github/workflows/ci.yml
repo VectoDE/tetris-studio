@@ -166,6 +166,8 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/auth/logout-all")" = 204
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401
+          # Production image without Turnstile keys: starts, but says so (S-02).
+          docker logs gateway 2>&1 | grep -F "TURNSTILE_SECRET_KEY is not set" >/dev/null
           # Runs as the unprivileged user from the image.
           test "$(docker exec gateway id -u)" = 1000
           # No package manager in the runtime image (a failing docker exec aborts via errexit).
