@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { login, loginEmailKey, registerAccount, normalizeEmail, type Hasher } from "./accountService";
+import { login, loginEmailKey, registerAccount, normalizeEmail, validUsername, type Hasher } from "./accountService";
 import { fakeHasher } from "./testSupport";
 
 const valid = { id: "u1", email: "a@b.com", username: "alice", password: "supersecret" };
@@ -24,6 +24,37 @@ describe("accountService", () => {
     expect(await registerAccount(db, h, { ...valid, username: "ab" })).toMatchObject({ reason: "invalid" });
     expect(await registerAccount(db, h, { ...valid, email: { email: 1 } })).toMatchObject({ reason: "invalid" });
     expect(await registerAccount(db, h, { ...valid, username: ["alice"] })).toMatchObject({ reason: "invalid" });
+  });
+
+  it("refuses usernames that mix scripts (look-alikes, R4-L4)", async () => {
+    const mixed = [
+      "pаypal", // Cyrillic a inside Latin
+      "Аlice", // Cyrillic A
+      "Ωmega", // Greek Omega + Latin
+      "abc٣", // Latin + Arabic-Indic digit
+      "ab​c", // zero-width space
+      "ab́c", // combining mark
+    ];
+    for (const username of mixed) {
+      const db = new InMemoryDatabase();
+      expect(await registerAccount(db, fakeHasher(), { ...valid, username })).toEqual({ ok: false, reason: "invalid" });
+      expect(await db.getAccountByEmail("a@b.com")).toBeNull();
+    }
+  });
+
+  it("accepts single-script usernames, incl. Japanese, Korean and Chinese combinations (R4-L4)", () => {
+    const ok = [
+      "alice",
+      "Gerd-Müller.1",
+      "Ünal_99",
+      "Ωμέγα", // Greek
+      "алиса", // Cyrillic
+      "علي٣", // Arabic with an Arabic-Indic digit
+      "山田たろう", // Han + Hiragana
+      "ラーメン", // Katakana with the prolonged sound mark
+      "김철수漢", // Hangul + Han
+    ];
+    for (const name of ok) expect(validUsername(name.normalize("NFKC"))).toBe(true);
   });
 
   it("does not reveal whether an e-mail is already registered", async () => {

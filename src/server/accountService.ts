@@ -32,6 +32,44 @@ export type RegisterResult =
  */
 const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+\.[^\s@\p{C}]+$/u;
 const USERNAME_RE = /^[\p{L}\p{N}_.-]{3,32}$/u;
+
+/**
+ * Usernames are public display names, so look-alikes such as "pаypal" (with a
+ * Cyrillic "а") must not pass. Every letter and digit of a name has to belong
+ * to one script (Script_Extensions, so shared marks like the Japanese "ー"
+ * count for their scripts), plus the ASCII digits and "_", ".", "-". As in
+ * UTS #39 "Highly Restrictive", Japanese may mix Han, Hiragana and Katakana,
+ * Korean Han and Hangul, Chinese Han and Bopomofo. Letters of scripts not
+ * listed here are refused (fail-closed).
+ *
+ * Chosen over a UTS #39 skeleton check: the skeleton needs Unicode's
+ * confusables.txt (thousands of mappings, a vendored file or a dependency
+ * that must follow every Unicode release) and a stored, uniquely indexed
+ * skeleton per name with a data migration. The script rule uses only the
+ * regex engine's own Unicode tables. Not covered: whole-script confusables
+ * (a name written entirely in Cyrillic letters that resemble Latin ones).
+ */
+const USERNAME_SCRIPTS = [
+  "Latin", "Greek", "Cyrillic", "Armenian", "Georgian", "Hebrew", "Arabic", "Syriac", "Thaana",
+  "Devanagari", "Bengali", "Gurmukhi", "Gujarati", "Oriya", "Tamil", "Telugu", "Kannada", "Malayalam",
+  "Sinhala", "Thai", "Lao", "Tibetan", "Myanmar", "Khmer", "Mongolian", "Ethiopic",
+  "Hangul", "Hiragana", "Katakana", "Bopomofo", "Han",
+];
+const USERNAME_SCRIPT_SETS = [
+  ...USERNAME_SCRIPTS.map((s) => [s]),
+  ["Han", "Hiragana", "Katakana"],
+  ["Han", "Hangul"],
+  ["Han", "Bopomofo"],
+];
+const USERNAME_SCRIPT_RES = USERNAME_SCRIPT_SETS.map(
+  (set) => new RegExp(`^[0-9_.\\-${set.map((s) => String.raw`\p{Script_Extensions=${s}}`).join("")}]+$`, "u"),
+);
+
+/** True if `name` is a valid username: allowed characters, length and a single script (see above). */
+export function validUsername(name: string): boolean {
+  return USERNAME_RE.test(name) && USERNAME_SCRIPT_RES.some((re) => re.test(name));
+}
+
 export const MIN_PASSWORD_LENGTH = 8;
 /** Upper bound keeps a single hash computation cheap and bounded. */
 export const MAX_PASSWORD_LENGTH = 256;
@@ -53,7 +91,7 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
   }
   const email = normalizeEmail(input.email);
   const username = input.username.normalize("NFKC").trim();
-  if (email.length > MAX_EMAIL_LENGTH || !EMAIL_RE.test(email) || !USERNAME_RE.test(username)) {
+  if (email.length > MAX_EMAIL_LENGTH || !EMAIL_RE.test(email) || !validUsername(username)) {
     return { ok: false, reason: "invalid" };
   }
   // Hash before the lookup so both branches cost the same time.
