@@ -1,5 +1,7 @@
 import type { Database } from "./db";
-import { login, loginEmailKey, registerAccount, type Hasher } from "./accountService";
+import { login, loginEmailKey, normalizeEmail, registerAccount, setAccountPassword, validPassword, type Hasher } from "./accountService";
+import { consumeAccountToken, issueAccountToken } from "./accountTokens";
+import { accountLink, alreadyRegisteredMail, resetMail, verifyMail, type MailMessage, type Mailer } from "./accountMail";
 import {
   authenticate,
   bearerToken,
@@ -82,6 +84,16 @@ export interface ApiDeps {
   /** Pause between serialised login checks; injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
   log?: (msg: string, err?: unknown) => void;
+  /** Sends the account e-mails (confirmation, reset, "already registered"). */
+  mailer: Mailer;
+  /** Base URL of the links in account e-mails, without trailing slash (ACCOUNT_LINK_BASE). */
+  accountLinkBase: string;
+  /**
+   * Runs e-mail work after the answer is sent, so new and known addresses get
+   * the same answer in the same time. Default: fire and forget (errors are
+   * logged). Tests pass a collector to await the work.
+   */
+  background?: (task: () => Promise<void>) => void;
 }
 
 const KB = 1024;
@@ -94,6 +106,9 @@ export function bodyLimitFor(method: string, path: string): number {
     case "/auth/login":
     case "/auth/logout":
     case "/auth/logout-all":
+    case "/auth/verify":
+    case "/auth/reset-request":
+    case "/auth/reset":
       return 4 * KB;
     case "/telemetry":
       return 8 * KB;
@@ -111,6 +126,15 @@ const RULES = {
   loginPerIp: [20, 60_000],
   logoutPerIp: [30, 60_000],
   registerPerIp: [5, 60 * 60_000],
+  /** Confirmation links opened (POST /auth/verify). */
+  verifyPerIp: [30, 60_000],
+  /** Password reset requests, per network and per address (counted for unknown addresses too). */
+  resetRequestPerIp: [10, 60 * 60_000],
+  resetRequestPerAddress: [3, 60 * 60_000],
+  /** New passwords set with a reset link. */
+  resetPerIp: [20, 60_000],
+  /** Account e-mails per recipient (all kinds); beyond that they are dropped silently (no mail bombing). */
+  mailPerAddress: [5, 60 * 60_000],
   replayPerAccount: [30, 60_000],
   savePerAccount: [60, 60_000],
   /** Every telemetry request, checked before the session lookup. */
@@ -156,6 +180,19 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const accountGuard = new AccountLoginGuard(now, sleep, deps.loginLimits);
   const replayGuard = deps.replayGuard ?? createReplayGuard();
+  const background =
+    deps.background ??
+    ((task: () => Promise<void>) => {
+      void task().catch((e) => log("[api] background task failed", e));
+    });
+  /** Queue an account e-mail; never awaited by a request, never reveals anything to the caller. */
+  const mail = (m: MailMessage): Promise<void> => {
+    if (!limiter.mailPerAddress.hit(m.to)) {
+      log("[mail] per-recipient limit reached, e-mail dropped");
+      return Promise.resolve();
+    }
+    return deps.mailer.send(m).catch((e) => log("[mail] sending failed", e));
+  };
   const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
   const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
     if (!e.accountId && (!e.sessionIds || e.sessionIds.length === 0)) return;
@@ -191,9 +228,80 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         email: b.email,
         username: b.username,
         password: b.password,
+        createdAt: now(),
       });
-      if (out.ok) return json(202, { ok: true });
+      if (out.ok) {
+        // Same answer for new and known addresses; the e-mail goes out later.
+        const { email, created, accountId } = out;
+        background(async () => {
+          if (created && accountId) {
+            const token = await issueAccountToken(deps.db, deps.tokens, accountId, "verify", now());
+            await mail(verifyMail(email, accountLink(deps.accountLinkBase, "verify", token)));
+          } else {
+            // Known address: no new link (a stranger must not be able to make
+            // the owner confirm the stranger's password), only a hint to reset.
+            await mail(alreadyRegisteredMail(email, deps.accountLinkBase));
+          }
+        });
+        return json(202, { ok: true });
+      }
       return json(out.reason === "username_taken" ? 409 : 422, out);
+    }
+
+    if (method === "POST" && path === "/auth/verify") {
+      const rl = limited("verifyPerIp", ip);
+      if (rl) return rl;
+      const b = parseJson(req.body);
+      if (!b) return json(400, { ok: false, reason: "bad_request" });
+      const accountId = await consumeAccountToken(deps.db, deps.tokens, b.token, "verify", now());
+      if (!accountId || !(await deps.db.markEmailVerified(accountId, now()))) {
+        return json(400, { ok: false, reason: "invalid_token" });
+      }
+      return json(200, { ok: true });
+    }
+
+    if (method === "POST" && path === "/auth/reset-request") {
+      const rl = limited("resetRequestPerIp", ip);
+      if (rl) return rl;
+      const b = parseJson(req.body);
+      if (!b) return json(400, { ok: false, reason: "bad_request" });
+      if (typeof b.email !== "string" || b.email.length > 1024) return json(422, { ok: false, reason: "invalid" });
+      const email = normalizeEmail(b.email);
+      // Counted per address whether or not an account exists, so the limit
+      // reveals nothing either.
+      const rl2 = limited("resetRequestPerAddress", email);
+      if (rl2) return rl2;
+      // Lookup, token and e-mail run after the answer: same answer and
+      // timing for known and unknown addresses.
+      background(async () => {
+        const account = await deps.db.getAccountByEmail(email);
+        if (!account) return;
+        const token = await issueAccountToken(deps.db, deps.tokens, account.id, "reset", now());
+        await mail(resetMail(account.email, accountLink(deps.accountLinkBase, "reset", token)));
+      });
+      return json(202, { ok: true });
+    }
+
+    if (method === "POST" && path === "/auth/reset") {
+      const rl = limited("resetPerIp", ip);
+      if (rl) return rl;
+      const b = parseJson(req.body);
+      if (!b) return json(400, { ok: false, reason: "bad_request" });
+      // Checked before the token is used up, so a too short password does not cost the link.
+      if (!validPassword(b.password)) return json(422, { ok: false, reason: "invalid_password" });
+      const accountId = await consumeAccountToken(deps.db, deps.tokens, b.token, "reset", now());
+      if (!accountId) return json(400, { ok: false, reason: "invalid_token" });
+      // New password, device-token generation + 1, every session revoked.
+      // The token is checked before the (expensive) hash on purpose, so junk
+      // tokens never reach the hashing pool; if that pool is overloaded now
+      // (503), this link is used up and the owner requests a new one.
+      const sessionIds = await setAccountPassword(deps.db, deps.hasher, accountId, b.password);
+      if (sessionIds === null) return json(422, { ok: false, reason: "invalid_password" });
+      // The link proves control of the address, so the account counts as confirmed.
+      await deps.db.markEmailVerified(accountId, now());
+      await deps.db.deleteAccountTokens(accountId);
+      revoked({ accountId, sessionIds });
+      return { status: 204 };
     }
 
     if (method === "POST" && path === "/auth/login") {
@@ -274,7 +382,12 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (!out.ok) return invalidCredentials();
       loginBackoff.reset(backoffKey);
       accountGuard.release(reservation);
-      const account = signDevice ? await deps.db.getAccountById(out.accountId) : null;
+      const account = await deps.db.getAccountById(out.accountId);
+      // Right password, address not confirmed yet: no session. Only someone
+      // who knows the password learns this, so it reveals no account.
+      if (!account || account.emailVerifiedAt == null) {
+        return json(403, { ok: false, reason: "email_unverified" }, { "cache-control": "no-store" });
+      }
       const deviceToken =
         signDevice && account
           ? await issueDeviceToken(signDevice, account, emailKey, deps.tokens.randomToken().slice(0, 32), now())

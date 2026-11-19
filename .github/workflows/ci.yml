@@ -132,6 +132,19 @@ jobs:
           # 004 checks before it adds the index, so a second run must pass too.
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/004-telemetry-retention-index.sql
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW INDEX FROM telemetry WHERE Key_name = 'idx_telemetry_created'" | grep idx_telemetry_created >/dev/null
+          # 005 (#18): an account from before the migration counts as confirmed;
+          # a second run must not confirm accounts registered after the first.
+          q() { docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 -N -B tetris -e "$1"; }
+          q "INSERT INTO accounts (id, email, username, password_hash, created_at) VALUES ('legacy-1', 'legacy@example.com', 'legacy1', 'x', 1)"
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/005-email-verification.sql
+          test "$(q "SELECT email_verified_at FROM accounts WHERE id = 'legacy-1'")" = 1
+          q "INSERT INTO accounts (id, email, username, password_hash, created_at) VALUES ('new-1', 'new@example.com', 'new1', 'x', 2)"
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/005-email-verification.sql
+          test "$(q "SELECT email_verified_at IS NULL FROM accounts WHERE id = 'new-1'")" = 1
+          test "$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'tetris' AND table_name = 'account_tokens'")" = 1
+          q "SHOW INDEX FROM accounts WHERE Key_name = 'idx_accounts_unverified'" | grep idx_accounts_unverified >/dev/null
+          # The current schema.sql and the migrated database end up alike.
+          q "SHOW CREATE TABLE account_tokens\G" | grep -F "fk_account_tokens_account" >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW FULL COLUMNS FROM accounts LIKE 'email'" | grep -w utf8mb4_bin >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW CREATE TABLE replays\G" | grep uq_replays_match_account >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM match_players LIKE 'input_digest'" | grep input_digest >/dev/null
@@ -141,7 +154,16 @@ jobs:
         run: |
           set -euo pipefail
           DB_PW="$(cat "$RUNNER_TEMP/db-pw")"
-          docker run -d --name gateway --network tetris-ci -p 127.0.0.1:8080:8080 -e DATABASE_URL="mysql://tetris:$DB_PW@mysql:3306/tetris" --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true tetris-gateway:ci
+          # Production refuses to start without SMTP (#18).
+          set +e
+          out="$(docker run --rm -e DATABASE_URL="mysql://tetris:$DB_PW@mysql:3306/tetris" -e ACCOUNT_LINK_BASE=https://play.example --network tetris-ci tetris-gateway:ci 2>&1)"
+          rc=$?
+          set -e
+          if [ "$rc" = 0 ] || ! grep -F "SMTP_HOST must be set in production" <<<"$out" >/dev/null; then
+            echo "gateway started without SMTP (exit $rc)"; exit 1
+          fi
+          # smtp.invalid never resolves (RFC 2606): e-mails fail and are logged, the API answers stay the same.
+          docker run -d --name gateway --network tetris-ci -p 127.0.0.1:8080:8080 -e DATABASE_URL="mysql://tetris:$DB_PW@mysql:3306/tetris" -e SMTP_HOST=smtp.invalid -e MAIL_FROM=noreply@example.com -e ACCOUNT_LINK_BASE=https://play.example --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true tetris-gateway:ci
           ok=0
           for _ in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/health; then ok=1; break; fi
@@ -150,6 +172,24 @@ jobs:
           if [ "$ok" != 1 ]; then docker logs gateway; exit 1; fi
           base=http://127.0.0.1:8080
           curl -fsS -X POST -d '{"email":"ci@example.com","username":"cismoke","password":"ci-smoke-password"}' "$base/auth/register"
+          # Not confirmed yet: right password, but no session.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login")" = 403
+          # Only the token hash is stored (64 hex characters); confirm like the link would.
+          # (The token is written right after the answer, so allow a moment.)
+          n=0
+          for _ in $(seq 1 20); do
+            n="$(docker exec -e MYSQL_PWD="$DB_PW" mysql mysql -utetris -h127.0.0.1 -N -B tetris -e "SELECT COUNT(*) FROM account_tokens WHERE purpose = 'verify' AND token_hash REGEXP '^[0-9a-f]{64}$'")"
+            if [ "$n" = 1 ]; then break; fi
+            sleep 0.5
+          done
+          test "$n" = 1
+          docker exec -e MYSQL_PWD="$DB_PW" mysql mysql -utetris -h127.0.0.1 tetris -e "UPDATE accounts SET email_verified_at = created_at WHERE email = 'ci@example.com'"
+          # Reset requests answer the same for known and unknown addresses.
+          known="$(curl -s -w ' %{http_code}' -X POST -d '{"email":"ci@example.com"}' "$base/auth/reset-request")"
+          unknown="$(curl -s -w ' %{http_code}' -X POST -d '{"email":"nobody@example.com"}' "$base/auth/reset-request")"
+          test "$known" = "$unknown"
+          test "$known" = '{"ok":true} 202'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"token":"0000000000000000000000000000000000000000000000000000000000000000"}' "$base/auth/verify")" = 400
           login="$(curl -fsS -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login")"
           token="$(jq -r .token <<<"$login")"
           device="$(jq -r .deviceToken <<<"$login")"
@@ -168,6 +208,14 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401
           # Production image without Turnstile keys: starts, but says so (S-02).
           docker logs gateway 2>&1 | grep -F "TURNSTILE_SECRET_KEY is not set" >/dev/null
+          # The failed sends were logged, without the token.
+          logged=0
+          for _ in $(seq 1 30); do
+            if docker logs gateway 2>&1 | grep -F "[mail] sending failed" >/dev/null; then logged=1; break; fi
+            sleep 1
+          done
+          test "$logged" = 1
+          if docker logs gateway 2>&1 | grep -E '#token=[0-9a-f]{64}'; then echo "token in the gateway log"; exit 1; fi
           # Runs as the unprivileged user from the image.
           test "$(docker exec gateway id -u)" = 1000
           # No package manager in the runtime image (a failing docker exec aborts via errexit).

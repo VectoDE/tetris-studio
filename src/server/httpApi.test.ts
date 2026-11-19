@@ -9,9 +9,29 @@ import { emptyCareer, type PlayerSave } from "../progression/cloudSave";
 import { ReplayRecorder, serializeReplay, simulateReplay } from "../replay/replay";
 import { RANKED_RULES } from "./replayService";
 import { OverloadedError } from "./concurrency";
+import type { MailMessage } from "./accountMail";
+import { purgeAccountTokens, RESET_TOKEN_TTL_MS, UNVERIFIED_ACCOUNT_TTL_MS, VERIFY_TOKEN_TTL_MS } from "./accountTokens";
 
-function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
+/** Token from the link of an account e-mail ("...#token=<64 hex>"). */
+function tokenFromMail(m: MailMessage | undefined): string {
+  const t = /#token=([0-9a-f]{64})/.exec(m?.text ?? "")?.[1];
+  if (!t) throw new Error("no token link in e-mail");
+  return t;
+}
+
+/**
+ * `autoVerify` (default true): after a successful registration the test
+ * client opens the confirmation link from the e-mail, like a real user, so
+ * tests about other features start with a usable account.
+ */
+function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}, { autoVerify = true } = {}) {
   const db = new InMemoryDatabase();
+  const mails: MailMessage[] = [];
+  const tasks: Promise<void>[] = [];
+  /** Waits for every queued background task (e-mails). */
+  const settle = async () => {
+    while (tasks.length) await Promise.all(tasks.splice(0));
+  };
   let n = 0;
   let t = 1_000_000;
   const revocations: Array<{ sessionIds?: string[]; accountId?: string }> = [];
@@ -25,18 +45,40 @@ function setup(extra: Partial<Parameters<typeof createApi>[0]> = {}) {
     now: () => t,
     log: () => undefined,
     onSessionsRevoked: (e) => revocations.push(e),
+    mailer: {
+      send: async (m) => {
+        mails.push(m);
+      },
+    },
+    accountLinkBase: "https://play.example",
+    background: (task) => {
+      tasks.push(task());
+    },
     sleep: async (ms) => {
       sleeps.push(ms);
       t += ms;
     },
     ...extra,
   });
-  const call = (r: Partial<ApiRequest> & { method: string; path: string }) =>
+  const raw = (r: Partial<ApiRequest> & { method: string; path: string }) =>
     api({ headers: {}, body: "", ip: "1.2.3.4", ...r });
+  const call = async (r: Partial<ApiRequest> & { method: string; path: string }) => {
+    const before = mails.length;
+    const res = await raw(r);
+    if (autoVerify && r.method === "POST" && r.path === "/auth/register" && res.status === 202) {
+      await settle();
+      const m = mails.slice(before).find((x) => x.subject.startsWith("Confirm"));
+      if (m) {
+        const v = await raw({ method: "POST", path: "/auth/verify", ip: "192.0.2.250", body: JSON.stringify({ token: tokenFromMail(m) }) });
+        expect(v.status).toBe(200);
+      }
+    }
+    return res;
+  };
   const advance = (ms: number) => {
     t += ms;
   };
-  return { db, api, call, advance, revocations, sleeps };
+  return { db, api, call, raw, advance, revocations, sleeps, mails, settle, now: () => t };
 }
 
 async function registerAndLogin(call: ReturnType<typeof setup>["call"], email: string, username: string) {
@@ -653,5 +695,258 @@ describe("httpApi: robustness", () => {
   it("unknown routes are 404", async () => {
     const { call } = setup();
     expect((await call({ method: "GET", path: "/metrics" })).status).toBe(404);
+  });
+});
+
+describe("httpApi: e-mail confirmation and password reset (#18)", () => {
+  const register = (call: Call, email = "a@b.com", username = "alice", password = "supersecret", ip = "1.2.3.4") =>
+    call({ method: "POST", path: "/auth/register", ip, body: JSON.stringify({ email, username, password }) });
+  const loginAs = (call: Call, email = "a@b.com", password = "supersecret") =>
+    call({ method: "POST", path: "/auth/login", body: JSON.stringify({ email, password }) });
+  const verify = (call: Call, token: unknown) => call({ method: "POST", path: "/auth/verify", body: JSON.stringify({ token }) });
+  const resetRequest = (call: Call, email: unknown, ip = "1.2.3.4") =>
+    call({ method: "POST", path: "/auth/reset-request", ip, body: JSON.stringify({ email }) });
+  const reset = (call: Call, token: unknown, password: unknown) =>
+    call({ method: "POST", path: "/auth/reset", body: JSON.stringify({ token, password }) });
+
+  it("a new account cannot sign in before the link is opened; the link works once", async () => {
+    const { call, mails, settle, db } = setup({}, { autoVerify: false });
+    expect((await register(call, "Alice@B.com")).status).toBe(202);
+    // The e-mail is sent after the answer (same timing as for known addresses).
+    expect(mails).toHaveLength(0);
+    await settle();
+    expect(mails).toHaveLength(1);
+    expect(mails[0].to).toBe("alice@b.com");
+    expect(mails[0].text).toMatch(/^https:\/\/play\.example\/account\/verify#token=[0-9a-f]{64}$/m);
+    const before = await loginAs(call, "alice@b.com");
+    expect(before).toMatchObject({ status: 403, body: { ok: false, reason: "email_unverified" } });
+    expect(before.body).not.toHaveProperty("token");
+    // A wrong password still looks like any other failure.
+    expect((await loginAs(call, "alice@b.com", "wrong-password")).status).toBe(401);
+    const token = tokenFromMail(mails[0]);
+    expect(await verify(call, token)).toEqual({ status: 200, body: { ok: true }, headers: undefined });
+    expect((await loginAs(call, "alice@b.com")).status).toBe(200);
+    expect(await verify(call, token)).toMatchObject({ status: 400, body: { reason: "invalid_token" } });
+    expect(db.countAccountTokens()).toBe(0);
+    for (const bad of ["", "x".repeat(64), token.toUpperCase(), 42, null, { token }]) {
+      expect((await verify(call, bad)).status).toBe(400);
+    }
+  });
+
+  it("the confirmation link expires after 24 hours", async () => {
+    const { call, mails, settle, advance } = setup({}, { autoVerify: false });
+    await register(call);
+    await settle();
+    advance(VERIFY_TOKEN_TTL_MS);
+    expect((await verify(call, tokenFromMail(mails[0]))).status).toBe(400);
+    expect((await loginAs(call)).status).toBe(403);
+  });
+
+  it("registering a known address again sends no new link, only a reset hint", async () => {
+    const { call, mails, settle } = setup({}, { autoVerify: false });
+    await register(call);
+    await settle();
+    const first = tokenFromMail(mails[0]);
+    // Unconfirmed: same answer as for a new address, no new link.
+    const again = await register(call, "a@b.com", "mallory", "mallory-password");
+    expect(again).toEqual({ status: 202, body: { ok: true }, headers: undefined });
+    await settle();
+    expect(mails).toHaveLength(2);
+    expect(mails[1].subject).toBe("Your Tetris Studio account");
+    expect(mails[1].text).not.toMatch(/#token=/);
+    expect(mails[1].text).toContain("https://play.example/account/forgot");
+    // The first link still belongs to the first registration and its password.
+    expect((await verify(call, first)).status).toBe(200);
+    expect((await loginAs(call, "a@b.com", "mallory-password")).status).toBe(401);
+    expect((await loginAs(call)).status).toBe(200);
+    // Confirmed: again only the hint.
+    await register(call, "a@b.com", "mallory2", "mallory-password");
+    await settle();
+    expect(mails).toHaveLength(3);
+    expect(mails[2].text).not.toMatch(/#token=/);
+  });
+
+  it("unconfirmed accounts are deleted after 24 hours and free the address and the username", async () => {
+    const { call, mails, settle, db, advance, now } = setup({}, { autoVerify: false });
+    await register(call);
+    await settle();
+    advance(UNVERIFIED_ACCOUNT_TTL_MS - 1);
+    expect(await purgeAccountTokens(db, now())).toEqual({ tokens: 0, accounts: 0 });
+    advance(2);
+    expect(await purgeAccountTokens(db, now())).toEqual({ tokens: 1, accounts: 1 });
+    expect(await db.getAccountByEmail("a@b.com")).toBeNull();
+    expect((await verify(call, tokenFromMail(mails[0]))).status).toBe(400);
+    // Address and username can be registered again, with a fresh link.
+    expect((await register(call, "a@b.com", "alice", "another-secret", "5.6.7.8")).status).toBe(202);
+    await settle();
+    expect(mails.at(-1)?.subject).toMatch(/^Confirm/);
+    expect((await verify(call, tokenFromMail(mails.at(-1)))).status).toBe(200);
+    expect((await loginAs(call, "a@b.com", "another-secret")).status).toBe(200);
+  });
+
+  it("confirmed accounts are never purged", async () => {
+    const { call, db, advance, now } = setup();
+    await register(call);
+    advance(10 * UNVERIFIED_ACCOUNT_TTL_MS);
+    expect((await purgeAccountTokens(db, now())).accounts).toBe(0);
+    expect((await loginAs(call)).status).toBe(200);
+  });
+
+  it("a reset request answers the same for known and unknown addresses", async () => {
+    const { call, mails, settle } = setup();
+    await register(call);
+    await settle();
+    const sent = mails.length;
+    const known = await resetRequest(call, "A@b.com");
+    const unknown = await resetRequest(call, "nobody@b.com");
+    expect(known).toEqual(unknown);
+    expect(known).toEqual({ status: 202, body: { ok: true }, headers: undefined });
+    // Nothing is looked up or sent before the answer.
+    expect(mails).toHaveLength(sent);
+    await settle();
+    expect(mails.slice(sent)).toHaveLength(1);
+    expect(mails.at(-1)?.to).toBe("a@b.com");
+    expect(mails.at(-1)?.text).toMatch(/^https:\/\/play\.example\/account\/reset#token=[0-9a-f]{64}$/m);
+    expect((await resetRequest(call, 42)).status).toBe(422);
+  });
+
+  it("reset requests are limited per address (known or not) and per network", async () => {
+    const { call, advance } = setup();
+    await register(call);
+    for (const [n, email] of ["a@b.com", "nobody@b.com"].entries()) {
+      const statuses: number[] = [];
+      for (let i = 0; i < 4; i++) statuses.push((await resetRequest(call, email, ipFor(700 + n * 10 + i))).status);
+      expect(statuses).toEqual([202, 202, 202, 429]);
+    }
+    const perNet: number[] = [];
+    for (let i = 0; i < 11; i++) perNet.push((await resetRequest(call, `n${i}@b.com`, "198.51.100.1")).status);
+    expect(perNet.slice(0, 10).every((x) => x === 202)).toBe(true);
+    expect(perNet[10]).toBe(429);
+    advance(60 * 60_000);
+    expect((await resetRequest(call, "a@b.com", "198.51.100.1")).status).toBe(202);
+  });
+
+  it("a reset sets the new password, ends every session and device token, and works once", async () => {
+    const { call, mails, settle, db, revocations } = setup({ signDevice: sign });
+    const { accountId, auth } = await registerAndLogin(call, "a@b.com", "alice");
+    const oldDevice = (await ownerLogin(call, "198.18.0.1")).body as { deviceToken: string };
+    const generation = (await db.getAccountById(accountId))?.deviceGeneration ?? 0;
+    await resetRequest(call, "a@b.com");
+    await settle();
+    const token = tokenFromMail(mails.at(-1));
+    // Too short: refused before the link is used up.
+    expect(await reset(call, token, "short")).toMatchObject({ status: 422, body: { reason: "invalid_password" } });
+    expect(await reset(call, token, "brand-new-secret")).toEqual({ status: 204 });
+    expect((await db.getAccountById(accountId))?.deviceGeneration).toBe(generation + 1);
+    expect(revocations.at(-1)).toMatchObject({ accountId });
+    expect((await call({ method: "GET", path: "/save", headers: auth })).status).toBe(401);
+    expect((await loginAs(call)).status).toBe(401);
+    expect(await verifyDeviceToken(sign, oldDevice.deviceToken, "a@b.com", await db.getAccountById(accountId), 1_000_000)).toBe(false);
+    const fresh = await call({
+      method: "POST",
+      path: "/auth/login",
+      ip: "198.18.0.1",
+      body: JSON.stringify({ email: "a@b.com", password: "brand-new-secret" }),
+    });
+    expect(fresh.status).toBe(200);
+    expect((await reset(call, token, "third-secret-1")).status).toBe(400);
+  });
+
+  it("reset links expire after 30 minutes, and only the newest one counts", async () => {
+    const { call, mails, settle, advance } = setup();
+    await register(call);
+    await resetRequest(call, "a@b.com");
+    await settle();
+    const older = tokenFromMail(mails.at(-1));
+    await resetRequest(call, "a@b.com");
+    await settle();
+    const newer = tokenFromMail(mails.at(-1));
+    expect(newer).not.toBe(older);
+    expect((await reset(call, older, "brand-new-secret")).status).toBe(400);
+    advance(RESET_TOKEN_TTL_MS);
+    expect((await reset(call, newer, "brand-new-secret")).status).toBe(400);
+    expect((await loginAs(call)).status).toBe(200);
+  });
+
+  it("a confirmation link is no reset link and the other way round", async () => {
+    const { call, mails, settle } = setup({}, { autoVerify: false });
+    await register(call);
+    await settle();
+    const verifyToken = tokenFromMail(mails[0]);
+    expect((await reset(call, verifyToken, "brand-new-secret")).status).toBe(400);
+    await resetRequest(call, "a@b.com");
+    await settle();
+    expect((await verify(call, tokenFromMail(mails.at(-1)))).status).toBe(400);
+    // Neither attempt used the other link up.
+    expect((await verify(call, verifyToken)).status).toBe(200);
+  });
+
+  it("a reset of an unconfirmed account also confirms it (the link proves the address)", async () => {
+    const { call, mails, settle } = setup({}, { autoVerify: false });
+    await register(call, "a@b.com", "alice", "squatter-password");
+    await resetRequest(call, "a@b.com");
+    await settle();
+    const resetLink = mails.find((m) => m.subject.startsWith("Reset"));
+    expect((await reset(call, tokenFromMail(resetLink), "owner-password")).status).toBe(204);
+    expect((await loginAs(call, "a@b.com", "squatter-password")).status).toBe(401);
+    expect((await loginAs(call, "a@b.com", "owner-password")).status).toBe(200);
+    // The squatter's confirmation link is gone with the reset.
+    expect((await verify(call, tokenFromMail(mails[0]))).status).toBe(400);
+  });
+
+  it("caps account e-mails per recipient (no mail bombing) without changing the answers", async () => {
+    const { call, mails, settle, advance } = setup();
+    await register(call);
+    await settle();
+    const before = mails.length;
+    for (let i = 0; i < 8; i++) {
+      expect((await register(call, "a@b.com", `user${i}`, "supersecret", ipFor(800 + i))).status).toBe(202);
+    }
+    await settle();
+    expect(mails.length - before).toBe(4); // 5 per hour, the confirmation e-mail included
+    advance(60 * 60_000);
+    await register(call, "a@b.com", "later", "supersecret", "203.0.113.50");
+    await settle();
+    expect(mails.length - before).toBe(5);
+  });
+
+  it("a failing mail server does not change the answer", async () => {
+    const logs: string[] = [];
+    const tasks: Promise<void>[] = [];
+    const { raw } = setup(
+      {
+        mailer: {
+          send: async () => {
+            throw new Error("connection refused");
+          },
+        },
+        background: (task) => {
+          tasks.push(task());
+        },
+        log: (m) => logs.push(m),
+      },
+      { autoVerify: false },
+    );
+    const body = JSON.stringify({ email: "a@b.com", username: "alice", password: "supersecret" });
+    expect((await raw({ method: "POST", path: "/auth/register", body })).status).toBe(202);
+    expect((await raw({ method: "POST", path: "/auth/reset-request", body: JSON.stringify({ email: "a@b.com" }) })).status).toBe(202);
+    await Promise.all(tasks);
+    expect(logs.filter((l) => l === "[mail] sending failed")).toHaveLength(2);
+  });
+
+  it("limits confirmation and reset attempts per network", async () => {
+    const { call } = setup();
+    const v: number[] = [];
+    for (let i = 0; i < 31; i++) v.push((await verify(call, "0".repeat(64))).status);
+    expect(v.slice(0, 30).every((x) => x === 400)).toBe(true);
+    expect(v[30]).toBe(429);
+    const r: number[] = [];
+    for (let i = 0; i < 21; i++) r.push((await reset(call, "0".repeat(64), "brand-new-secret")).status);
+    expect(r.slice(0, 20).every((x) => x === 400)).toBe(true);
+    expect(r[20]).toBe(429);
+  });
+
+  it("has body limits for the new routes", () => {
+    for (const path of ["/auth/verify", "/auth/reset-request", "/auth/reset"]) expect(bodyLimitFor("POST", path)).toBe(4096);
   });
 });

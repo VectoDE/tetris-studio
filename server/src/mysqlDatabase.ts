@@ -2,6 +2,8 @@ import mysql, { type Pool, type ResultSetHeader, type RowDataPacket } from "mysq
 import { DEFAULT_RATING } from "../../src/competitive/elo";
 import type {
   Account,
+  AccountTokenPurpose,
+  AccountTokenRecord,
   Database,
   LeaderboardEntry,
   MatchRecord,
@@ -35,8 +37,8 @@ export class MysqlDatabase implements Database {
 
   async createAccount(a: Account): Promise<void> {
     await this.pool.execute(
-      "INSERT INTO accounts (id, email, username, password_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-      [a.id, a.email, a.username, a.passwordHash, a.createdAt],
+      "INSERT INTO accounts (id, email, username, password_hash, created_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)",
+      [a.id, a.email, a.username, a.passwordHash, a.createdAt, a.emailVerifiedAt ?? null],
     );
   }
 
@@ -69,6 +71,74 @@ export class MysqlDatabase implements Database {
 
   async revokeDeviceTokens(accountId: string): Promise<void> {
     await this.pool.execute("UPDATE accounts SET device_generation = device_generation + 1 WHERE id = ?", [accountId]);
+  }
+
+  async markEmailVerified(accountId: string, at: number): Promise<boolean> {
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "UPDATE accounts SET email_verified_at = ? WHERE id = ? AND email_verified_at IS NULL",
+      [at, accountId],
+    );
+    if (res.affectedRows > 0) return true;
+    // Already confirmed earlier, or the account is gone.
+    const [rows] = await this.pool.execute<RowDataPacket[]>("SELECT 1 FROM accounts WHERE id = ? LIMIT 1", [accountId]);
+    return rows.length > 0;
+  }
+
+  /** Batched like purgeTelemetry; ON DELETE CASCADE removes profile, sessions, tokens and saves. */
+  async purgeUnverifiedAccounts(before: number): Promise<number> {
+    const BATCH = 1000;
+    let removed = 0;
+    for (let round = 0; round < 100; round++) {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        `DELETE FROM accounts WHERE email_verified_at IS NULL AND created_at < ? ORDER BY created_at LIMIT ${BATCH}`,
+        [before],
+      );
+      removed += res.affectedRows;
+      if (res.affectedRows < BATCH) break;
+    }
+    return removed;
+  }
+
+  async replaceAccountToken(t: AccountTokenRecord): Promise<void> {
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute("DELETE FROM account_tokens WHERE account_id = ? AND purpose = ?", [t.accountId, t.purpose]);
+      await conn.execute(
+        "INSERT INTO account_tokens (token_hash, account_id, purpose, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+        [t.tokenHash, t.accountId, t.purpose, t.createdAt, t.expiresAt],
+      );
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback();
+      throw e;
+    } finally {
+      conn.release();
+    }
+  }
+
+  async consumeAccountToken(tokenHash: string, purpose: AccountTokenPurpose, now: number): Promise<string | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      "SELECT account_id, expires_at FROM account_tokens WHERE token_hash = ? AND purpose = ? LIMIT 1",
+      [tokenHash, purpose],
+    );
+    if (!rows.length) return null;
+    // Only the request whose DELETE removes the row may use the token.
+    const [res] = await this.pool.execute<ResultSetHeader>(
+      "DELETE FROM account_tokens WHERE token_hash = ? AND purpose = ?",
+      [tokenHash, purpose],
+    );
+    if (res.affectedRows !== 1) return null;
+    return Number(rows[0].expires_at) > now ? String(rows[0].account_id) : null;
+  }
+
+  async deleteAccountTokens(accountId: string): Promise<void> {
+    await this.pool.execute("DELETE FROM account_tokens WHERE account_id = ?", [accountId]);
+  }
+
+  async purgeExpiredAccountTokens(now: number): Promise<number> {
+    const [res] = await this.pool.execute<ResultSetHeader>("DELETE FROM account_tokens WHERE expires_at <= ?", [now]);
+    return res.affectedRows;
   }
 
   async createSession(s: SessionRecord): Promise<void> {
@@ -383,6 +453,7 @@ export class MysqlDatabase implements Database {
       passwordHash: r.password_hash,
       createdAt: Number(r.created_at),
       deviceGeneration: Number(r.device_generation ?? 0),
+      emailVerifiedAt: r.email_verified_at == null ? null : Number(r.email_verified_at),
     };
   }
 }

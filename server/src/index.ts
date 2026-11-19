@@ -13,6 +13,9 @@ import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/c
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { purgeOldTelemetry } from "../../src/server/telemetryService";
 import { challengeConfigFromEnv } from "../../src/server/turnstile";
+import { createLogMailer, mailConfigFromEnv } from "../../src/server/accountMail";
+import { purgeAccountTokens } from "../../src/server/accountTokens";
+import { createSmtpMailer } from "./smtpMailer";
 import { scryptHasher } from "./scryptHasher";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -25,6 +28,8 @@ const METRICS_HOST = process.env.METRICS_HOST ?? "127.0.0.1";
  */
 const TRUST_PROXY_HOPS = parseTrustProxy(process.env.TRUST_PROXY);
 const SESSION_PURGE_MS = 60 * 60_000;
+/** Unconfirmed accounts are gone at most 10 min after their 24 h. */
+const ACCOUNT_PURGE_MS = 10 * 60_000;
 /** Browser origins allowed to open a WebSocket. Clients without Origin (native) are allowed. */
 const ALLOWED_ORIGINS = new Set(
   (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost")
@@ -70,6 +75,17 @@ const signDevice = async (data: string): Promise<string> =>
 const challenge = challengeConfigFromEnv(process.env);
 if (challenge.warning) console.warn(challenge.warning);
 
+/**
+ * Account e-mails (confirmation, password reset). SMTP_HOST, SMTP_PORT,
+ * SMTP_USER, SMTP_PASS, MAIL_FROM, ACCOUNT_LINK_BASE; mailConfigFromEnv throws
+ * (start aborted) when production lacks SMTP or a setting is invalid.
+ */
+const mailConfig = mailConfigFromEnv(process.env);
+const mailer = mailConfig.kind === "smtp" ? createSmtpMailer(mailConfig.smtp) : createLogMailer();
+if (mailConfig.kind === "log") {
+  console.warn("[mail] SMTP_HOST not set (development): account e-mails, links included, are written to this log");
+}
+
 const tokens: TokenCrypto = {
   randomToken: () => randomBytes(32).toString("hex"),
   hashToken: sha256,
@@ -112,6 +128,8 @@ const api = createApi({
   signDevice,
   verifyChallenge: challenge.verifyChallenge,
   challengeSiteKey: challenge.siteKey,
+  mailer,
+  accountLinkBase: mailConfig.linkBase,
   newId: () => randomUUID(),
   onReplay: (accepted) => {
     metrics.inc("tetris_replays_submitted_total");
@@ -148,6 +166,17 @@ const purgeTelemetry = () =>
     .catch((e) => console.error("[telemetry] purge failed", e));
 void purgeTelemetry();
 setInterval(purgeTelemetry, SESSION_PURGE_MS).unref();
+
+// One-time tokens past their expiry, and accounts still unconfirmed 24 h
+// after registration (frees the e-mail address and the username).
+const purgeAccounts = () =>
+  purgeAccountTokens(db, Date.now())
+    .then(({ tokens: t, accounts }) => {
+      if (t > 0 || accounts > 0) console.log(`[accounts] purged ${t} expired token(s), ${accounts} unconfirmed account(s)`);
+    })
+    .catch((e) => console.error("[accounts] purge failed", e));
+void purgeAccounts();
+setInterval(purgeAccounts, ACCOUNT_PURGE_MS).unref();
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",

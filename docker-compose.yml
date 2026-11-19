@@ -34,6 +34,13 @@ services:
       DEVICE_TOKEN_SECRET: ${DEVICE_TOKEN_SECRET:-}
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      # Account e-mails (#18). The gateway refuses to start without SMTP_HOST.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      ACCOUNT_LINK_BASE: ${ACCOUNT_LINK_BASE:-}
       # Metrics listen on the internal network only (port not published).
       METRICS_HOST: 0.0.0.0
       METRICS_PORT: 9464

@@ -13,6 +13,8 @@ export interface RegisterInput {
   email: unknown;
   username: unknown;
   password: unknown;
+  /** Registration time (epoch ms); defaults to now. */
+  createdAt?: number;
 }
 
 /**
@@ -21,7 +23,12 @@ export interface RegisterInput {
  * logs in). Usernames are public display names, so a clash may be reported.
  */
 export type RegisterResult =
-  | { ok: true }
+  /**
+   * `created`: a new, still unconfirmed account (the caller sends the
+   * confirmation e-mail); false: the e-mail was already registered. For the
+   * caller only, never part of an API answer.
+   */
+  | { ok: true; email: string; created: boolean; accountId: string | null }
   | { ok: false; reason: "invalid" | "username_taken" };
 
 /**
@@ -80,7 +87,7 @@ export function normalizeEmail(email: string): string {
   return email.normalize("NFKC").trim().toLowerCase();
 }
 
-function validPassword(p: unknown): p is string {
+export function validPassword(p: unknown): p is string {
   return typeof p === "string" && p.length >= MIN_PASSWORD_LENGTH && p.length <= MAX_PASSWORD_LENGTH;
 }
 
@@ -96,15 +103,15 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
   }
   // Hash before the lookup so both branches cost the same time.
   const passwordHash = await hasher.hash(input.password);
-  if (await db.getAccountByEmail(email)) {
-    return { ok: true };
-  }
+  const known: RegisterResult = { ok: true, email, created: false, accountId: null };
+  if (await db.getAccountByEmail(email)) return known;
   try {
-    await db.createAccount({ id: input.id, email, username, passwordHash, createdAt: Date.now() });
+    // Unconfirmed until the owner opens the link (no login before that).
+    await db.createAccount({ id: input.id, email, username, passwordHash, createdAt: input.createdAt ?? Date.now(), emailVerifiedAt: null });
   } catch {
     // The e-mail was checked above, so a unique-key clash here is the username
     // (or a concurrent registration of the same e-mail, which stays silent).
-    if (await db.getAccountByEmail(email)) return { ok: true };
+    if (await db.getAccountByEmail(email)) return known;
     return { ok: false, reason: "username_taken" };
   }
   await db.upsertProfile({
@@ -115,7 +122,7 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
     level: 1,
     xp: 0,
   });
-  return { ok: true };
+  return { ok: true, email, created: true, accountId: input.id };
 }
 
 /**

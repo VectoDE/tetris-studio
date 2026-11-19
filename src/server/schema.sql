@@ -22,9 +22,28 @@ CREATE TABLE IF NOT EXISTS accounts (
   -- the login limits carry it (src/server/loginGuard.ts).
   device_generation INT UNSIGNED NOT NULL DEFAULT 0,
   created_at   BIGINT       NOT NULL,
+  -- Set when the owner opens the confirmation link. NULL: no login, and the
+  -- account is deleted 24 h after created_at (migration 005).
+  email_verified_at BIGINT  NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_accounts_email (email),
-  UNIQUE KEY uq_accounts_username (username)
+  UNIQUE KEY uq_accounts_username (username),
+  KEY idx_accounts_unverified (email_verified_at, created_at)
+) ENGINE=InnoDB;
+
+-- One-time tokens for e-mail confirmation and password reset. Only the
+-- SHA-256 of the token is stored; one active token per account and purpose.
+CREATE TABLE IF NOT EXISTS account_tokens (
+  token_hash CHAR(64)                NOT NULL,
+  account_id CHAR(36)                NOT NULL,
+  purpose    ENUM('verify', 'reset') NOT NULL,
+  created_at BIGINT                  NOT NULL,
+  expires_at BIGINT                  NOT NULL,
+  PRIMARY KEY (token_hash),
+  KEY idx_account_tokens_account (account_id, purpose),
+  KEY idx_account_tokens_expires (expires_at),
+  CONSTRAINT fk_account_tokens_account FOREIGN KEY (account_id)
+    REFERENCES accounts (id) ON DELETE CASCADE
 ) ENGINE=InnoDB;
 
 CREATE TABLE IF NOT EXISTS profiles (

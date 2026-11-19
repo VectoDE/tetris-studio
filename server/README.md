@@ -26,6 +26,37 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
   every session of the account; both also close the affected WebSocket
   connections. A socket is closed as soon as its session expires, and expired
   sessions are purged from the database every hour.
+- **E-mail confirmation and password reset** (`src/server/accountTokens.ts`,
+  `src/server/accountMail.ts`):
+  - `POST /auth/register` always answers `202 { ok: true }`. A new address
+    gets an unconfirmed account and a link `<ACCOUNT_LINK_BASE>/account/verify#token=…`
+    (24 h). A known address (confirmed or not) gets no new link, only a hint
+    to reset the password, so a stranger cannot make the owner confirm the
+    stranger's password. The e-mail work runs after the answer, so new and
+    known addresses look the same, also in timing.
+  - `POST /auth/login` with the right password but an unconfirmed address:
+    `403 { reason: "email_unverified" }`, no session. Only someone who knows
+    the password learns this.
+  - `POST /auth/verify { token }`: `200`, or `400 { reason: "invalid_token" }`.
+  - `POST /auth/reset-request { email }`: always `202` (lookup and e-mail
+    after the answer); link `…/account/reset#token=…`, valid 30 min. Limits:
+    10 per hour and network, 3 per hour and address (counted for unknown
+    addresses too), `429` beyond.
+  - `POST /auth/reset { token, password }`: `204`. Sets the password, raises
+    the device-token generation, revokes every session (and closes the
+    sockets) and confirms the address. A too short password is refused
+    (`422`) before the link is used up.
+  - Tokens: 32 random bytes; only the SHA-256 is stored (`account_tokens`),
+    one active token per account and purpose, deleted on use (single use,
+    also under concurrency). The token sits in the URL fragment, which
+    browsers never send to a server (no access logs, no `Referer`).
+  - Unconfirmed accounts are deleted 24 h after registration (checked every
+    10 min), which frees the address and the username.
+  - At most 5 account e-mails per address and hour; more are dropped
+    silently (no mail bombing via registration or reset).
+  - Not covered yet: the web client has no pages for `/account/verify`,
+    `/account/reset` and `/account/forgot` (no client uses the account API
+    so far), and the e-mails are English only.
 - **Authorisation:** every account-bound route (`/save`, `POST /replay`, the
   WebSocket `hello`) derives the account id from the token. Account ids in URLs
   or bodies are never trusted.
@@ -96,6 +127,11 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `DATABASE_URL` | unset (in-memory) | `mysql://user:pass@host:3306/tetris`; required when `NODE_ENV=production` |
 | `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket |
 | `DEVICE_TOKEN_SECRET` | random per process | Secret (at least 32 characters) for device tokens of the login limits. Without it devices count as unknown again after every restart. Keep it in the secret store, never in the repository. |
+| `SMTP_HOST` | unset (development: e-mails go to the log) | SMTP server for the account e-mails. Required with `NODE_ENV=production`; without it the gateway does not start. |
+| `SMTP_PORT` / `SMTP_SECURE` | `587` / `true` on port 465 | 587: STARTTLS is required; 465: implicit TLS. Certificates are always checked, TLS 1.2 minimum. |
+| `SMTP_USER` / `SMTP_PASS` | unset | SMTP login, both or neither. Secret store only. |
+| `MAIL_FROM` | unset | Sender, `Name <address>` or `address`. Required with SMTP. |
+| `ACCOUNT_LINK_BASE` | `http://localhost:5173` outside production | Base URL of the web client for the links in account e-mails; `https` and required in production, no query or fragment. |
 | `TURNSTILE_SECRET_KEY` | unset (no challenge) | Cloudflare Turnstile secret key for the human check on throttled logins (free plan is enough). Server-side only, keep it in the secret store. Without it the server warns in production, see "Abuse limits". |
 | `TURNSTILE_SITE_KEY` | unset | Public Turnstile site key. The server returns it with `challenge: "required"` so the client can render the widget (action `login`). |
 | `TURNSTILE_EXPECTED_HOSTNAME` | unset (not checked) | Optional: only accept Turnstile tokens issued for this hostname. |
@@ -133,7 +169,12 @@ mysql -u <admin> -p tetris < src/server/migrations/001-replay-unique-ranked-guar
 mysql -u <admin> -p tetris < src/server/migrations/002-device-token-generation.sql
 mysql -u <admin> -p tetris < src/server/migrations/003-email-binary-collation.sql
 mysql -u <admin> -p tetris < src/server/migrations/004-telemetry-retention-index.sql
+mysql -u <admin> -p tetris < src/server/migrations/005-email-verification.sql
 ```
+
+Migration 005 takes accounts that exist before it over as confirmed (they
+had no way to confirm). It checks every step first, so running it twice is
+harmless; the second run never confirms accounts registered in between.
 
 ## Operations runbook
 
@@ -178,6 +219,8 @@ header yet (no automatic retry).
 ### Data retention
 
 - Sessions: expired sessions are deleted every hour.
+- Accounts: unconfirmed accounts 24 h after registration, and expired
+  confirmation and reset tokens (checked every 10 min).
 - Telemetry: events older than 90 days are deleted every hour
   (`TELEMETRY_RETENTION_MS` in `src/server/telemetryService.ts`, batched
   `DELETE` on `idx_telemetry_created`). `purchase`, `match_start` and

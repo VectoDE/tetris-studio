@@ -9,7 +9,9 @@ describe("accountService", () => {
   it("registers a valid account and creates a profile", async () => {
     const db = new InMemoryDatabase();
     const res = await registerAccount(db, fakeHasher(), valid);
-    expect(res).toEqual({ ok: true });
+    expect(res).toEqual({ ok: true, email: "a@b.com", created: true, accountId: "u1" });
+    // Unconfirmed until the owner opens the confirmation link (#18).
+    expect((await db.getAccountByEmail("a@b.com"))?.emailVerifiedAt).toBeNull();
     const acct = await db.getAccountByEmail("a@b.com");
     expect(acct?.passwordHash).toBe("fake:supersecret");
     expect((await db.getProfile("u1"))?.displayName).toBe("alice");
@@ -61,7 +63,7 @@ describe("accountService", () => {
     const db = new InMemoryDatabase();
     await registerAccount(db, fakeHasher(), valid);
     const res = await registerAccount(db, fakeHasher(), { ...valid, id: "u2", username: "bob" });
-    expect(res).toEqual({ ok: true });
+    expect(res).toEqual({ ok: true, email: "a@b.com", created: false, accountId: null });
     // The original account is untouched and no second account exists.
     expect((await db.getAccountByEmail("a@b.com"))?.id).toBe("u1");
     expect(await db.getAccountById("u2")).toBeNull();
