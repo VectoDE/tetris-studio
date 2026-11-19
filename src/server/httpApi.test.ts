@@ -755,15 +755,27 @@ describe("httpApi: e-mail confirmation and password reset (#18)", () => {
     expect(mails[1].subject).toBe("Your Tetris Studio account");
     expect(mails[1].text).not.toMatch(/#token=/);
     expect(mails[1].text).toContain("https://play.example/account/forgot");
-    // The first link still belongs to the first registration and its password.
-    expect((await verify(call, first)).status).toBe(200);
+    // Still unconfirmed: the earlier link no longer works (R5-L1), so a
+    // stranger's pending link cannot be confirmed by the person registering now.
+    expect((await verify(call, first)).status).toBe(400);
     expect((await loginAs(call, "a@b.com", "mallory-password")).status).toBe(401);
-    expect((await loginAs(call)).status).toBe(200);
-    // Confirmed: again only the hint.
-    await register(call, "a@b.com", "mallory2", "mallory-password");
+    expect((await loginAs(call)).status).toBe(403);
+    // The way in is a reset, which also confirms the address.
+    await resetRequest(call, "a@b.com");
     await settle();
-    expect(mails).toHaveLength(3);
-    expect(mails[2].text).not.toMatch(/#token=/);
+    expect((await reset(call, tokenFromMail(mails.at(-1)), "owner-password")).status).toBe(204);
+    expect((await loginAs(call, "a@b.com", "owner-password")).status).toBe(200);
+  });
+
+  it("a stranger's pending confirmation link dies when the owner registers (R5-L1)", async () => {
+    const { call, mails, settle } = setup({}, { autoVerify: false });
+    await register(call, "a@b.com", "stranger", "stranger-password");
+    await settle();
+    const strangersLink = tokenFromMail(mails[0]);
+    await register(call, "a@b.com", "alice", "owner-password", "5.6.7.8");
+    await settle();
+    expect((await verify(call, strangersLink)).status).toBe(400);
+    expect((await loginAs(call, "a@b.com", "stranger-password")).status).toBe(403);
   });
 
   it("unconfirmed accounts are deleted after 24 hours and free the address and the username", async () => {
@@ -894,7 +906,7 @@ describe("httpApi: e-mail confirmation and password reset (#18)", () => {
     expect((await verify(call, tokenFromMail(mails[0]))).status).toBe(400);
   });
 
-  it("caps account e-mails per recipient (no mail bombing) without changing the answers", async () => {
+  it("sends at most one already-registered hint per address and day, without changing the answers", async () => {
     const { call, mails, settle, advance } = setup();
     await register(call);
     await settle();
@@ -903,11 +915,42 @@ describe("httpApi: e-mail confirmation and password reset (#18)", () => {
       expect((await register(call, "a@b.com", `user${i}`, "supersecret", ipFor(800 + i))).status).toBe(202);
     }
     await settle();
-    expect(mails.length - before).toBe(4); // 5 per hour, the confirmation e-mail included
-    advance(60 * 60_000);
+    expect(mails.length - before).toBe(1);
+    advance(23 * 60 * 60_000);
     await register(call, "a@b.com", "later", "supersecret", "203.0.113.50");
     await settle();
-    expect(mails.length - before).toBe(5);
+    expect(mails.length - before).toBe(1);
+    advance(60 * 60_000);
+    await register(call, "a@b.com", "later2", "supersecret", "203.0.113.51");
+    await settle();
+    expect(mails.length - before).toBe(2);
+  });
+
+  it("registration attempts by strangers cannot use up the owner's reset e-mails (R5-M2)", async () => {
+    const { call, mails, settle } = setup();
+    await register(call);
+    for (let i = 0; i < 5; i++) await register(call, "a@b.com", `x${i}`, "supersecret", "198.51.100.9");
+    await settle();
+    const before = mails.length;
+    for (let i = 0; i < 3; i++) expect((await resetRequest(call, "a@b.com", ipFor(900 + i))).status).toBe(202);
+    await settle();
+    expect(mails.slice(before).filter((m) => m.subject.startsWith("Reset"))).toHaveLength(3);
+  });
+
+  it("reset requests for input that is no address are answered alike but not counted (R5-M1)", async () => {
+    const { call, mails, settle } = setup();
+    await register(call);
+    await settle();
+    const before = mails.length;
+    // NFKC grows U+FDFA 18-fold; such input must not become a stored key.
+    const huge = "ﷺ".repeat(200) + "@b.com";
+    for (const [i, email] of [huge, "victim<attacker@evil.example>", "a@b.com,x@evil.example", "nope"].entries()) {
+      for (let j = 0; j < 4; j++) {
+        expect(await resetRequest(call, email, ipFor(1000 + i * 10 + j))).toEqual({ status: 202, body: { ok: true }, headers: undefined });
+      }
+    }
+    await settle();
+    expect(mails.length).toBe(before);
   });
 
   it("a failing mail server does not change the answer", async () => {

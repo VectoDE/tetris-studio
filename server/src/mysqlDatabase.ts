@@ -132,8 +132,12 @@ export class MysqlDatabase implements Database {
     return Number(rows[0].expires_at) > now ? String(rows[0].account_id) : null;
   }
 
-  async deleteAccountTokens(accountId: string): Promise<void> {
-    await this.pool.execute("DELETE FROM account_tokens WHERE account_id = ?", [accountId]);
+  async deleteAccountTokens(accountId: string, purpose?: AccountTokenPurpose): Promise<void> {
+    if (purpose === undefined) {
+      await this.pool.execute("DELETE FROM account_tokens WHERE account_id = ?", [accountId]);
+    } else {
+      await this.pool.execute("DELETE FROM account_tokens WHERE account_id = ? AND purpose = ?", [accountId, purpose]);
+    }
   }
 
   async purgeExpiredAccountTokens(now: number): Promise<number> {

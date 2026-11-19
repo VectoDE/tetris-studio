@@ -37,7 +37,13 @@ export type RegisterResult =
  * characters would let one address be written in many ways that look alike
  * but are different keys for the per-account login limits.
  */
-const EMAIL_RE = /^[^\s@\p{C}]+@[^\s@\p{C}]+\.[^\s@\p{C}]+$/u;
+/*
+ * Also no RFC 5322 specials (< > , ; : " ( ) [ ] \): a mail library reads the
+ * recipient as an address list, so "victim<attacker@evil.example>" would be
+ * delivered to the attacker while the stored address says "victim" (R5-L2).
+ */
+const EMAIL_PART = String.raw`[^\s@\p{C}<>,;:"()[\]\\]+`;
+const EMAIL_RE = new RegExp(String.raw`^${EMAIL_PART}@${EMAIL_PART}\.${EMAIL_PART}$`, "u");
 const USERNAME_RE = /^[\p{L}\p{N}_.-]{3,32}$/u;
 
 /**
@@ -132,9 +138,17 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
  * touching any per-account state.
  */
 export function loginEmailKey(email: unknown, password: unknown): string | null {
-  if (typeof email !== "string" || typeof password !== "string") return null;
-  if (password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return null;
-  if (email.length > 4 * MAX_EMAIL_LENGTH) return null;
+  if (typeof password !== "string" || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) return null;
+  return emailKey(email);
+}
+
+/**
+ * Normalised e-mail if it can belong to an account, else null. The length is
+ * checked before and after NFKC: normalisation can grow a string up to 18
+ * times, and the result is used as a key in in-memory tables (R5-M1).
+ */
+export function emailKey(email: unknown): string | null {
+  if (typeof email !== "string" || email.length > 4 * MAX_EMAIL_LENGTH) return null;
   const normalized = normalizeEmail(email);
   if (normalized.length > MAX_EMAIL_LENGTH || !EMAIL_RE.test(normalized)) return null;
   return normalized;

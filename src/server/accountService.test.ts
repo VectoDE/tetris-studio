@@ -91,6 +91,14 @@ describe("accountService", () => {
     expect(loginEmailKey("john@example.com", "supersecret")).toBe("john@example.com");
   });
 
+  it("refuses e-mail addresses with RFC 5322 specials, which mail libraries read as address lists (R5-L2)", async () => {
+    const db = new InMemoryDatabase();
+    for (const email of ["victim<attacker@evil.example>", "a@b.com,c@d.com", "a;b@c.de", 'a"b@c.de', "a(b)@c.de", "a[b]@c.de", "a\\b@c.de", "a:b@c.de"]) {
+      expect(await registerAccount(db, fakeHasher(), { ...valid, email })).toEqual({ ok: false, reason: "invalid" });
+    }
+    expect(await registerAccount(db, fakeHasher(), { ...valid, email: "o'brien+tag@example.co.uk" })).toMatchObject({ ok: true });
+  });
+
   it("reports a taken username (usernames are public)", async () => {
     const db = new InMemoryDatabase();
     await registerAccount(db, fakeHasher(), valid);

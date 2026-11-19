@@ -1,5 +1,5 @@
 import type { Database } from "./db";
-import { login, loginEmailKey, normalizeEmail, registerAccount, setAccountPassword, validPassword, type Hasher } from "./accountService";
+import { emailKey, login, loginEmailKey, registerAccount, setAccountPassword, validPassword, type Hasher } from "./accountService";
 import { consumeAccountToken, issueAccountToken } from "./accountTokens";
 import { accountLink, alreadyRegisteredMail, resetMail, verifyMail, type MailMessage, type Mailer } from "./accountMail";
 import {
@@ -133,8 +133,13 @@ const RULES = {
   resetRequestPerAddress: [3, 60 * 60_000],
   /** New passwords set with a reset link. */
   resetPerIp: [20, 60_000],
-  /** Account e-mails per recipient (all kinds); beyond that they are dropped silently (no mail bombing). */
-  mailPerAddress: [5, 60 * 60_000],
+  /**
+   * "Already registered" hints per recipient; more are dropped silently. A
+   * pot of its own, so registration attempts by strangers can never use up
+   * the owner's reset e-mails (R5-M2). Reset e-mails are bounded by
+   * resetRequestPerAddress, confirmation e-mails by account creation.
+   */
+  registeredHintPerAddress: [1, 24 * 60 * 60_000],
   replayPerAccount: [30, 60_000],
   savePerAccount: [60, 60_000],
   /** Every telemetry request, checked before the session lookup. */
@@ -185,14 +190,15 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
     ((task: () => Promise<void>) => {
       void task().catch((e) => log("[api] background task failed", e));
     });
-  /** Queue an account e-mail; never awaited by a request, never reveals anything to the caller. */
-  const mail = (m: MailMessage): Promise<void> => {
-    if (!limiter.mailPerAddress.hit(m.to)) {
-      log("[mail] per-recipient limit reached, e-mail dropped");
-      return Promise.resolve();
-    }
-    return deps.mailer.send(m).catch((e) => log("[mail] sending failed", e));
-  };
+  /**
+   * Send an account e-mail from a background task. Errors are logged as code
+   * only: mail library errors carry recipient addresses (R5-I5).
+   */
+  const mail = (m: MailMessage): Promise<void> =>
+    deps.mailer.send(m).catch((e: unknown) => {
+      const err = (e ?? {}) as { code?: unknown; responseCode?: unknown };
+      log("[mail] sending failed", { code: err.code ?? "unknown", responseCode: err.responseCode });
+    });
   const digest = deps.digest ?? ((t: string) => deps.tokens.hashToken(t));
   const revoked = (e: { sessionIds?: string[]; accountId?: string }) => {
     if (!e.accountId && (!e.sessionIds || e.sessionIds.length === 0)) return;
@@ -240,7 +246,13 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
           } else {
             // Known address: no new link (a stranger must not be able to make
             // the owner confirm the stranger's password), only a hint to reset.
-            await mail(alreadyRegisteredMail(email, deps.accountLinkBase));
+            // Still unconfirmed: earlier confirmation links stop working, so
+            // a stranger's pending link cannot be confirmed by the owner who
+            // registers now (R5-L1). The reset link confirms the address.
+            const existing = await deps.db.getAccountByEmail(email);
+            if (existing && existing.emailVerifiedAt == null) await deps.db.deleteAccountTokens(existing.id, "verify");
+            if (limiter.registeredHintPerAddress.hit(email)) await mail(alreadyRegisteredMail(email, deps.accountLinkBase));
+            else log("[mail] already-registered hint skipped (limit per address)");
           }
         });
         return json(202, { ok: true });
@@ -265,8 +277,11 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
-      if (typeof b.email !== "string" || b.email.length > 1024) return json(422, { ok: false, reason: "invalid" });
-      const email = normalizeEmail(b.email);
+      if (typeof b.email !== "string") return json(422, { ok: false, reason: "invalid" });
+      // Input that cannot be an account address gets the usual answer, but is
+      // neither counted nor looked up (bounded keys, R5-M1).
+      const email = emailKey(b.email);
+      if (email === null) return json(202, { ok: true });
       // Counted per address whether or not an account exists, so the limit
       // reveals nothing either.
       const rl2 = limited("resetRequestPerAddress", email);

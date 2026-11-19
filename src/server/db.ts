@@ -139,8 +139,8 @@ export interface Database {
    * same token at most one gets the account id.
    */
   consumeAccountToken(tokenHash: string, purpose: AccountTokenPurpose, now: number): Promise<string | null>;
-  /** Delete every one-time token of an account (all purposes). */
-  deleteAccountTokens(accountId: string): Promise<void>;
+  /** Delete the one-time tokens of an account (of one purpose, or all). */
+  deleteAccountTokens(accountId: string, purpose?: AccountTokenPurpose): Promise<void>;
   /** Delete tokens that expired at or before `now`; returns how many. */
   purgeExpiredAccountTokens(now: number): Promise<number>;
 
@@ -290,8 +290,10 @@ export class InMemoryDatabase implements Database {
     return t.expiresAt > now ? t.accountId : null;
   }
 
-  async deleteAccountTokens(accountId: string): Promise<void> {
-    for (const [h, x] of this.accountTokens) if (x.accountId === accountId) this.accountTokens.delete(h);
+  async deleteAccountTokens(accountId: string, purpose?: AccountTokenPurpose): Promise<void> {
+    for (const [h, x] of this.accountTokens) {
+      if (x.accountId === accountId && (purpose === undefined || x.purpose === purpose)) this.accountTokens.delete(h);
+    }
   }
 
   async purgeExpiredAccountTokens(now: number): Promise<number> {

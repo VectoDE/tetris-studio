@@ -140,7 +140,8 @@ export function alreadyRegisteredMail(to: string, linkBase: string): MailMessage
       "Someone tried to create a Tetris Studio account with this address, but an account already exists. " +
       "If that was you and you cannot sign in, reset your password here:\n\n" +
       `${linkBase}/account/forgot\n\n` +
-      "If it was not you, ignore this e-mail. Nothing has changed." +
+      "Setting a new password also confirms the address. Confirmation links sent earlier for this address " +
+      "no longer work. If it was not you, ignore this e-mail; your password stays the same." +
       SIGNATURE,
   };
 }
