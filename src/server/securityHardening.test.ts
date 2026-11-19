@@ -68,6 +68,14 @@ describe("clientAddress / rateLimitKey (B4)", () => {
     // Spoofed leftmost entry is only reached with more hops than entries.
     expect(clientAddress("10.0.0.1", "198.51.100.4", 2)).toBe("198.51.100.4");
     expect(clientAddress("10.0.0.1", "not-an-ip", 1)).toBe("10.0.0.1");
+    // Only real addresses become keys (R7-L2): no look-alikes, no huge values.
+    expect(clientAddress("10.0.0.1", "1.1.1.1.1.1.9", 1)).toBe("10.0.0.1");
+    expect(clientAddress("10.0.0.1", "999.1.1.1", 1)).toBe("10.0.0.1");
+    expect(clientAddress("10.0.0.1", "1".repeat(15_001), 1)).toBe("10.0.0.1");
+    expect(clientAddress("10.0.0.1", "::::", 1)).toBe("10.0.0.1");
+    expect(clientAddress("10.0.0.1", "2001:db8::1", 1)).toBe("2001:db8::1");
+    expect(clientAddress("10.0.0.1", "::ffff:198.51.100.4", 1)).toBe("::ffff:198.51.100.4");
+    expect(clientAddress("10.0.0.1", "[2001:db8::2]:443", 1)).toBe("2001:db8::2");
     expect(clientAddress(undefined, undefined, 1)).toBe("unknown");
   });
 });

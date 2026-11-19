@@ -26,15 +26,26 @@ export function allowedOriginsFromEnv(env: Record<string, string | undefined>): 
 }
 
 /**
- * Warning for production without TRUST_PROXY while requests arrive with
- * X-Forwarded-For: then every client counts as the proxy's address and the
- * per-IP limits act globally (R6-M1). Returns the text once, then undefined.
+ * Production warnings about a TRUST_PROXY that does not match the traffic,
+ * each returned once, then undefined:
+ * - TRUST_PROXY is 0 but requests carry X-Forwarded-For: every client counts
+ *   as the proxy's address and the per-IP limits act globally (R6-M1).
+ * - TRUST_PROXY is above 0 but a request arrives without the header: the
+ *   gateway is reachable without the proxy, or the proxy does not set the
+ *   header, so clients may forge their address (R7-L1).
  */
 export function createProxyHint(production: boolean, trustProxyHops: number): (xff: unknown) => string | undefined {
-  let warned = !production || trustProxyHops > 0;
+  let warnedMissing = !production || trustProxyHops > 0;
+  let warnedUnused = !production || trustProxyHops === 0;
   return (xff) => {
-    if (warned || xff === undefined) return undefined;
-    warned = true;
-    return "[net] requests carry X-Forwarded-For but TRUST_PROXY is 0: all clients share the proxy's address and the per-IP limits act globally; set TRUST_PROXY to the number of proxies (see server/README.md)";
+    if (!warnedMissing && xff !== undefined) {
+      warnedMissing = true;
+      return "[net] requests carry X-Forwarded-For but TRUST_PROXY is 0: all clients share the proxy's address and the per-IP limits act globally; set TRUST_PROXY to the number of proxies (see server/README.md)";
+    }
+    if (!warnedUnused && xff === undefined) {
+      warnedUnused = true;
+      return "[net] TRUST_PROXY is set but a request arrived without X-Forwarded-For: the gateway is reachable around the proxy, or the proxy does not set the header; then clients can forge their address (see server/README.md, reverse proxy)";
+    }
+    return undefined;
   };
 }

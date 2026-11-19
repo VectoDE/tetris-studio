@@ -28,8 +28,16 @@ describe("createProxyHint (R6-M1)", () => {
     expect(hint("203.0.113.9")).toBeUndefined();
   });
 
-  it("stays quiet with TRUST_PROXY set or outside production", () => {
+  it("stays quiet with a matching TRUST_PROXY or outside production", () => {
     expect(createProxyHint(true, 1)("203.0.113.9")).toBeUndefined();
     expect(createProxyHint(false, 0)("203.0.113.9")).toBeUndefined();
+    expect(createProxyHint(false, 1)(undefined)).toBeUndefined();
+  });
+
+  it("warns once in production when TRUST_PROXY is set but the header is missing (R7-L1)", () => {
+    const hint = createProxyHint(true, 1);
+    expect(hint("203.0.113.9")).toBeUndefined();
+    expect(hint(undefined)).toMatch(/without X-Forwarded-For/);
+    expect(hint(undefined)).toBeUndefined();
   });
 });

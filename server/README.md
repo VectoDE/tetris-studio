@@ -160,6 +160,37 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `MAX_CONNECTIONS` / `MAX_CONNECTIONS_PER_IP` | `2000` / `8` | WebSocket connection caps |
 | `METRICS_HOST` / `METRICS_PORT` | `127.0.0.1` / `9464` | Internal Prometheus endpoint |
 
+### Reverse proxy in front of the gateway
+
+With `TRUST_PROXY=1` (the `docker-compose.yml` default) the gateway takes the
+rightmost `X-Forwarded-For` entry as the client address. That is only safe if
+the proxy **overwrites** the header with the address it sees, or appends to
+it, and the gateway is reachable through the proxy only (compose publishes it
+on `127.0.0.1`). A proxy that passes the client's header through unchanged
+lets every client choose its own address and so bypass every per-IP limit.
+
+- **Caddy** (`reverse_proxy`): correct by default.
+- **nginx**: set it explicitly, also for the WebSocket location:
+
+  ```nginx
+  location / {
+      proxy_pass http://127.0.0.1:8080;
+      proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never pass through
+      proxy_set_header Host $host;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+  }
+  ```
+- **Cloudflare in front of nginx**: `TRUST_PROXY=2`, and nginx must append
+  (`$proxy_add_x_forwarded_for`) and accept connections from Cloudflare's
+  address ranges only.
+
+In production the gateway warns once if `TRUST_PROXY` is set but a request
+arrives without `X-Forwarded-For` (gateway reachable around the proxy), and
+once if it is `0` while requests carry the header. Header values that are not
+a valid IP address are ignored.
+
 ## Run locally
 
 Whole stack (MySQL + gateway + Prometheus + Grafana):

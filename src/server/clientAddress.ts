@@ -8,7 +8,20 @@
  *   would be trivial to bypass by rotating the interface identifier.
  */
 
-const IP_CHARS = /^[0-9A-Fa-f:.]+$/;
+const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+/** Longest textual IPv6 address with an embedded IPv4 tail. */
+const MAX_IP_LENGTH = 45;
+
+/**
+ * True for a syntactically valid IPv4 or IPv6 address (no port, no zone).
+ * Header values are checked with this before they become rate-limit keys, so
+ * a forged X-Forwarded-For cannot create arbitrary or huge keys (R7-L2).
+ */
+export function isIpAddress(a: string): boolean {
+  if (a.length === 0 || a.length > MAX_IP_LENGTH) return false;
+  if (IPV4.test(a)) return true;
+  return a.includes(":") && expandIpv6(a) !== null;
+}
 
 /** Parse `TRUST_PROXY`: number of reverse-proxy hops in front of the server (0 = none). */
 export function parseTrustProxy(value: string | undefined): number {
@@ -54,7 +67,7 @@ export function clientAddress(
   if (hops.length === 0) return remote;
   // Fewer entries than trusted proxies: the leftmost one is the furthest we know.
   const candidate = hops[Math.max(0, hops.length - trustedHops)];
-  return IP_CHARS.test(candidate) ? candidate : remote;
+  return isIpAddress(candidate) ? candidate : remote;
 }
 
 function expandIpv6(addr: string): number[] | null {
