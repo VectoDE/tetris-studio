@@ -16,8 +16,9 @@ services:
       - mysql-data:/var/lib/mysql
       - ./src/server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
     healthcheck:
-      # Reads the password from the container environment, not from this file.
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root --password=\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      # Reads the password from the container environment, not from this file,
+      # and hands it over as MYSQL_PWD so it never shows up in the process list.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
       interval: 5s
       timeout: 5s
       retries: 20

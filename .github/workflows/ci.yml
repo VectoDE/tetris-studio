@@ -100,6 +100,16 @@ jobs:
           done
           docker logs mysql | tail -50
           exit 1
+      - name: Compose healthcheck runs and keeps the password off the command line
+        run: |
+          set -euo pipefail
+          if grep -nE -- '--password|[[:space:]]-p[^[:space:]]' docker-compose.yml; then
+            echo "password passed as a command-line argument in docker-compose.yml"; exit 1
+          fi
+          cmd="$(yq -r '.services.mysql.healthcheck.test[1]' docker-compose.yml)"
+          case "$cmd" in MYSQL_PWD=*) ;; *) echo "healthcheck does not use MYSQL_PWD: $cmd"; exit 1 ;; esac
+          # Compose turns "$$" into "$"; the container already has MYSQL_ROOT_PASSWORD.
+          docker exec mysql sh -c "${cmd//\$\$/\$}"
       - name: Migration 001 applies to the previous schema
         run: |
           set -euo pipefail
