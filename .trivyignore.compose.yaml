@@ -190,5 +190,5 @@ vulnerabilities:
     statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). Go stdlib net/http MaxBytesReader: mysql:8.4 gosu (no HTTP server), prom/prometheus:v3.16.0 and grafana/grafana:13.3.1 (published on 127.0.0.1 only)"
     expired_at: 2026-12-19
   - id: CVE-2026-53615
-    statement: "No rebuilt upstream digest yet. mysql:8.4 (oracle 9.8): libblkid 2.37.4-25.0.1.el9, fixed in 2.37.4-28.0.1.el9_9.1. Docker Hub mysql:8.4 is still a81d0439... (last updated 2026-11-03). util-linux partition-metadata parsing; the container never probes block devices, MySQL is not published."
+    statement: "No rebuilt upstream digest yet. mysql:8.4 (oracle 9.8): util-linux libraries libblkid, libmount, libsmartcols and libuuid 2.37.4-25.0.1.el9, fixed in 2.37.4-28.0.1.el9_9.1. Docker Hub mysql:8.4 is still a81d0439... (last updated 2026-11-03). util-linux partition-metadata parsing; the container never probes block devices, MySQL is not published."
     expired_at: 2026-12-19

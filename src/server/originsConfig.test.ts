@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedOriginsFromEnv, createProxyHint, DEV_ORIGIN, TAURI_ORIGINS } from "./originsConfig";
+import { allowedOriginsFromEnv, createProxyHint, DEV_ORIGIN, isLoopback, TAURI_ORIGINS } from "./originsConfig";
 
 describe("allowedOriginsFromEnv (R6-M1)", () => {
   it("uses ALLOWED_ORIGINS as given", () => {
@@ -39,5 +39,14 @@ describe("createProxyHint (R6-M1)", () => {
     expect(hint("203.0.113.9")).toBeUndefined();
     expect(hint(undefined)).toMatch(/without X-Forwarded-For/);
     expect(hint(undefined)).toBeUndefined();
+  });
+
+  it("ignores the container's own health check on loopback (R8-L1)", () => {
+    const hint = createProxyHint(true, 1);
+    for (const lo of ["127.0.0.1", "::1", "::ffff:127.0.0.1", "127.0.0.11"]) expect(hint(undefined, lo)).toBeUndefined();
+    // The warning is still there for the first real request around the proxy.
+    expect(hint(undefined, "172.18.0.1")).toMatch(/without X-Forwarded-For/);
+    expect(isLoopback("10.127.0.1")).toBe(false);
+    expect(isLoopback(undefined)).toBe(false);
   });
 });

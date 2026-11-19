@@ -151,7 +151,7 @@ const cors = createCors({ allowedOrigins: ALLOWED_ORIGINS });
 
 /** Client address (proxy-aware per TRUST_PROXY); not yet grouped for limits. */
 function clientIp(req: IncomingMessage): string {
-  const hint = proxyHint(req.headers["x-forwarded-for"]);
+  const hint = proxyHint(req.headers["x-forwarded-for"], req.socket.remoteAddress);
   if (hint) console.warn(hint);
   return clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUST_PROXY_HOPS);
 }

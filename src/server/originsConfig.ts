@@ -32,17 +32,28 @@ export function allowedOriginsFromEnv(env: Record<string, string | undefined>): 
  *   as the proxy's address and the per-IP limits act globally (R6-M1).
  * - TRUST_PROXY is above 0 but a request arrives without the header: the
  *   gateway is reachable without the proxy, or the proxy does not set the
- *   header, so clients may forge their address (R7-L1).
+ *   header, so clients may forge their address (R7-L1). Requests from the
+ *   loopback interface (the container's own health check) never count, so
+ *   they cannot use up this one-time warning (R8-L1).
  */
-export function createProxyHint(production: boolean, trustProxyHops: number): (xff: unknown) => string | undefined {
+export function isLoopback(remote: string | undefined): boolean {
+  if (!remote) return false;
+  const a = remote.toLowerCase();
+  return a === "::1" || /^(::ffff:)?127\./.test(a);
+}
+
+export function createProxyHint(
+  production: boolean,
+  trustProxyHops: number,
+): (xff: unknown, remote?: string) => string | undefined {
   let warnedMissing = !production || trustProxyHops > 0;
   let warnedUnused = !production || trustProxyHops === 0;
-  return (xff) => {
+  return (xff, remote) => {
     if (!warnedMissing && xff !== undefined) {
       warnedMissing = true;
       return "[net] requests carry X-Forwarded-For but TRUST_PROXY is 0: all clients share the proxy's address and the per-IP limits act globally; set TRUST_PROXY to the number of proxies (see server/README.md)";
     }
-    if (!warnedUnused && xff === undefined) {
+    if (!warnedUnused && xff === undefined && !isLoopback(remote)) {
       warnedUnused = true;
       return "[net] TRUST_PROXY is set but a request arrived without X-Forwarded-For: the gateway is reachable around the proxy, or the proxy does not set the header; then clients can forge their address (see server/README.md, reverse proxy)";
     }

@@ -187,7 +187,9 @@ lets every client choose its own address and so bypass every per-IP limit.
   address ranges only.
 
 In production the gateway warns once if `TRUST_PROXY` is set but a request
-arrives without `X-Forwarded-For` (gateway reachable around the proxy), and
+from outside the container arrives without `X-Forwarded-For` (gateway
+reachable around the proxy; the image's own health check on 127.0.0.1 does
+not count), and
 once if it is `0` while requests carry the header. Header values that are not
 a valid IP address are ignored.
 
