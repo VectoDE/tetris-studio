@@ -1,0 +1,45 @@
+name: Cargo.lock update (temporary)
+
+# One-off helper for R5-B1: the tauri crate (2.11) lags behind @tauri-apps/api
+# (2.12), which the Tauri CLI rejects. No Rust toolchain on the maintainer
+# machine, so the semver-compatible update runs here. No write access: the
+# updated Cargo.lock is uploaded as an artifact and committed by hand.
+# Removed again in the follow-up commit.
+on:
+  push:
+    branches: [consolidate/main]
+    paths: [.github/workflows/lockfile-update.yml]
+
+permissions: {}
+
+jobs:
+  update:
+    name: cargo update tauri (semver-compatible)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Update tauri, tauri-build and tauri-utils
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo --version
+          cargo update -p tauri -p tauri-build -p tauri-utils
+          grep -A1 -E '^name = "(tauri|tauri-build|tauri-utils|tauri-runtime|tauri-runtime-wry|tauri-macros|tauri-codegen|wry)"$' Cargo.lock
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff --stat -- Cargo.lock
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 3
