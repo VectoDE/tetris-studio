@@ -141,6 +141,12 @@ jobs:
           echo "::add-mask::$device"
           # Device token checked against the stored account (id + generation).
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "{\"email\":\"ci@example.com\",\"password\":\"ci-smoke-password\",\"deviceToken\":\"$device\"}" "$base/auth/login")" = 200
+          # Look-alike e-mails (accent, zero-width space) must not reach the same
+          # account in MySQL; otherwise each variant gets fresh per-account login limits.
+          for variant in 'cí@example.com' 'c​i@example.com'; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "{\"email\":\"$variant\",\"password\":\"ci-smoke-password\"}" "$base/auth/login")"
+            if [ "$code" != 401 ]; then echo "look-alike e-mail $variant logged in (HTTP $code)"; exit 1; fi
+          done
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 404
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/auth/logout-all")" = 204
           test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401

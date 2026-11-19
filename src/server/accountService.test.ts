@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { login, registerAccount, normalizeEmail, type Hasher } from "./accountService";
+import { login, loginEmailKey, registerAccount, normalizeEmail, type Hasher } from "./accountService";
 import { fakeHasher } from "./testSupport";
 
 const valid = { id: "u1", email: "a@b.com", username: "alice", password: "supersecret" };
@@ -42,6 +42,19 @@ describe("accountService", () => {
     expect(normalizeEmail(" Alice@Example.COM ")).toBe("alice@example.com");
     expect((await db.getAccountByEmail("alice@example.com"))?.email).toBe("alice@example.com");
     expect(await login(db, fakeHasher(), "ALICE@example.com", "supersecret")).toEqual({ ok: true, accountId: "u1" });
+  });
+
+  it("refuses e-mails with invisible or control characters (no look-alike login keys)", async () => {
+    const db = new InMemoryDatabase();
+    const h = fakeHasher();
+    // Zero-width space, soft hyphen, word joiner, BOM, a control character.
+    for (const email of ["jo​hn@example.com", "jo­hn@example.com", "john@exa⁠mple.com", "﻿john@example.com", "jo\u0007hn@example.com"]) {
+      expect(loginEmailKey(email, "supersecret")).toBeNull();
+      expect(await registerAccount(db, h, { ...valid, email })).toMatchObject({ reason: "invalid" });
+    }
+    // Ordinary non-ASCII addresses stay valid and distinct from their ASCII look-alikes.
+    expect(loginEmailKey("Jöhn@Example.com", "supersecret")).toBe("jöhn@example.com");
+    expect(loginEmailKey("john@example.com", "supersecret")).toBe("john@example.com");
   });
 
   it("reports a taken username (usernames are public)", async () => {
