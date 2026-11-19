@@ -18,6 +18,8 @@
     "update-feed": "node scripts/generate-update-feed.mjs"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.0",
+    "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2.12.6",
     "@typescript-eslint/eslint-plugin": "^8.73.0",
     "@typescript-eslint/parser": "^8.73.0",
