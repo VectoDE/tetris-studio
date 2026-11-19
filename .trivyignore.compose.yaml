@@ -129,3 +129,63 @@ vulnerabilities:
   - id: CVE-2026-56862
     statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
     expired_at: 2026-12-19
+  - id: CVE-2026-107364
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-107708
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-107778
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-107884
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-111423
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112314
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112315
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112316
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112317
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112318
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112319
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112320
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112321
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112322
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-112323
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-118380
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-119079
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-71199
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-71200
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
+    expired_at: 2026-12-19
+  - id: CVE-2026-97054
+    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). Go stdlib net/http MaxBytesReader: mysql:8.4 gosu (no HTTP server), prom/prometheus:v3.16.0 and grafana/grafana:13.3.1 (published on 127.0.0.1 only)"
+    expired_at: 2026-12-19
