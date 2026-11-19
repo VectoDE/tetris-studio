@@ -14,3 +14,7 @@ src-tauri/gen
 .env
 .env.*
 !.env.example
+
+# Playwright (e2e)
+playwright-report
+test-results
