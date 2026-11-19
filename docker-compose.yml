@@ -31,6 +31,8 @@ services:
       PORT: 8080
       DATABASE_URL: mysql://${MYSQL_USER:-tetris}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/tetris
       DEVICE_TOKEN_SECRET: ${DEVICE_TOKEN_SECRET:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       # Metrics listen on the internal network only (port not published).
       METRICS_HOST: 0.0.0.0
       METRICS_PORT: 9464

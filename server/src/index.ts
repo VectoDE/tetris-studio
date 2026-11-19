@@ -12,6 +12,7 @@ import { KeyedTokenBucket, TokenBucket } from "../../src/server/rateLimit";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { purgeOldTelemetry } from "../../src/server/telemetryService";
+import { challengeConfigFromEnv } from "../../src/server/turnstile";
 import { scryptHasher } from "./scryptHasher";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -61,6 +62,14 @@ const DEVICE_TOKEN_SECRET = (() => {
 const signDevice = async (data: string): Promise<string> =>
   createHmac("sha256", DEVICE_TOKEN_SECRET).update(data).digest("hex");
 
+/**
+ * Human check for throttled logins (Cloudflare Turnstile Siteverify).
+ * TURNSTILE_SECRET_KEY / TURNSTILE_SITE_KEY; without them the server starts,
+ * but warns in production (unknown devices then hit the hourly hard cap).
+ */
+const challenge = challengeConfigFromEnv(process.env);
+if (challenge.warning) console.warn(challenge.warning);
+
 const tokens: TokenCrypto = {
   randomToken: () => randomBytes(32).toString("hex"),
   hashToken: sha256,
@@ -101,6 +110,8 @@ const api = createApi({
   tokens,
   digest: sha256,
   signDevice,
+  verifyChallenge: challenge.verifyChallenge,
+  challengeSiteKey: challenge.siteKey,
   newId: () => randomUUID(),
   onReplay: (accepted) => {
     metrics.inc("tetris_replays_submitted_total");

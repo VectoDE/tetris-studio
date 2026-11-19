@@ -46,10 +46,21 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
     checks of unknown devices then run one at a time per account with a pause
     of 1 s doubling up to 30 s, at most 8 waiting, and above 100 failures per
     hour they get `429`. With a challenge (`verifyChallenge`, e.g. Turnstile)
-    they must solve it instead (`429` with `challenge: "required"`), and the
-    hourly cap does not apply.
+    they must solve it instead (`429` with `challenge: "required"` and the
+    widget's `siteKey`), and the hourly cap does not apply. In production the
+    challenge is Cloudflare Turnstile (`TURNSTILE_SECRET_KEY`,
+    `TURNSTILE_SITE_KEY`, widget action `login`), checked server-side via
+    Siteverify; any error there counts as not solved.
   - Known devices skip the throttle and the queue and have their own budget
-    of 50 failures per hour, so a stranger cannot lock the owner out.
+    of 50 failures per hour, so a stranger cannot lock the owner out of a
+    device the owner has already signed in on.
+  - Limit of this protection: an owner on a new device (no device token, or
+    `DEVICE_TOKEN_SECRET` unset and the server restarted) is an unknown
+    device. With Turnstile configured, the owner solves the challenge and
+    gets in. Without it, a stranger who produces more than 100 failures per
+    hour blocks all unknown devices of that account, the owner's new device
+    included, for up to an hour. The server therefore warns at start-up in
+    production when `TURNSTILE_SECRET_KEY` is missing.
   - Each attempt is booked before the password check (taken back on
     success), so parallel requests cannot slip through.
   Each attempt is reserved before the password check, so parallel requests
@@ -85,6 +96,9 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `DATABASE_URL` | unset (in-memory) | `mysql://user:pass@host:3306/tetris`; required when `NODE_ENV=production` |
 | `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket |
 | `DEVICE_TOKEN_SECRET` | random per process | Secret (at least 32 characters) for device tokens of the login limits. Without it devices count as unknown again after every restart. Keep it in the secret store, never in the repository. |
+| `TURNSTILE_SECRET_KEY` | unset (no challenge) | Cloudflare Turnstile secret key for the human check on throttled logins (free plan is enough). Server-side only, keep it in the secret store. Without it the server warns in production, see "Abuse limits". |
+| `TURNSTILE_SITE_KEY` | unset | Public Turnstile site key. The server returns it with `challenge: "required"` so the client can render the widget (action `login`). |
+| `TURNSTILE_EXPECTED_HOSTNAME` | unset (not checked) | Optional: only accept Turnstile tokens issued for this hostname. |
 | `TRUST_PROXY` | unset (`0`) | Number of reverse-proxy hops in front of the gateway that append to `X-Forwarded-For`. `0`: the header is ignored and the socket address is used. `1`: one proxy (nginx, Caddy, a load balancer); the rightmost entry is the client. `2`: e.g. CDN in front of a load balancer; the second entry from the right is the client. Set it exactly to the number of proxies you run: too high lets clients spoof their address via the header, too low makes all clients share the proxy's address. |
 | `MAX_CONNECTIONS` / `MAX_CONNECTIONS_PER_IP` | `2000` / `8` | WebSocket connection caps |
 | `METRICS_HOST` / `METRICS_PORT` | `127.0.0.1` / `9464` | Internal Prometheus endpoint |

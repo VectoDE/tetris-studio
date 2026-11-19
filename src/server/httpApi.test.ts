@@ -288,6 +288,23 @@ describe("httpApi: authentication", () => {
     expect((await ownerLogin(call, "203.0.113.9", { challengeToken: "human" })).status).toBe(200);
   });
 
+  it("hands the full client address to the challenge check and names the site key (S-02)", async () => {
+    const seen: string[] = [];
+    const { call } = setup({
+      verifyChallenge: async (token, ip) => {
+        seen.push(ip);
+        return token === "human";
+      },
+      challengeSiteKey: "site-key-123",
+    });
+    await registerAndLogin(call, "a@b.com", "alice");
+    for (let i = 1; i <= LOGIN_LIMITS.threshold; i++) await guess(call, i);
+    const v6 = "2001:db8:1:2:aaaa:bbbb:cccc:dddd";
+    expect((await ownerLogin(call, v6)).body).toMatchObject({ challenge: "required", siteKey: "site-key-123" });
+    expect((await ownerLogin(call, v6, { challengeToken: "human" })).status).toBe(200);
+    expect(seen).toEqual([v6]);
+  });
+
   it("known devices skip the account throttle but have their own budget of failures", async () => {
     const { call, sleeps } = setup({ signDevice: sign });
     const ownerToken = await deviceTokenFor(call);

@@ -64,8 +64,13 @@ export interface ApiDeps {
    * devices on a throttled account must send a valid `challengeToken`
    * (429 with `challenge: "required"` otherwise); the hard hourly cap for
    * unknown devices then does not apply. See LOGIN_LIMITS in loginGuard.ts.
+   * `ip` is the client address as given by the adapter (not the /64 group),
+   * so it can be passed on as Siteverify's `remoteip`. Production wiring:
+   * server/src/index.ts via src/server/turnstile.ts.
    */
   verifyChallenge?: (token: string, ip: string) => Promise<boolean>;
+  /** Public site key of the challenge widget; sent along with `challenge: "required"`. */
+  challengeSiteKey?: string;
   /**
    * HMAC-SHA256 with the server's device-token secret. When set, a successful
    * login returns a `deviceToken`; presenting it later marks the device as
@@ -212,12 +217,18 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       const challengeToken =
         typeof b.challengeToken === "string" && b.challengeToken.length <= 4096 ? b.challengeToken : null;
       const challengeRequired = () =>
-        json(429, { ok: false, reason: "rate_limited", challenge: "required" }, { "retry-after": "1" });
+        json(
+          429,
+          deps.challengeSiteKey
+            ? { ok: false, reason: "rate_limited", challenge: "required", siteKey: deps.challengeSiteKey }
+            : { ok: false, reason: "rate_limited", challenge: "required" },
+          { "retry-after": "1" },
+        );
       let throttled = false;
       let challengePassed = false;
       if (!known && accountGuard.throttled(emailKey) && deps.verifyChallenge) {
         // Throttled account, challenge configured: unknown devices must solve it.
-        if (!challengeToken || !(await deps.verifyChallenge(challengeToken, ip))) return challengeRequired();
+        if (!challengeToken || !(await deps.verifyChallenge(challengeToken, req.ip))) return challengeRequired();
         challengePassed = true;
       }
       // All checks below are synchronous up to the reservation, so parallel
