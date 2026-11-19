@@ -86,6 +86,10 @@ export function setupAccount(s: AccountSetup): AccountController {
   window.addEventListener("popstate", () => {
     route();
   });
+  // A link opened while its page is already shown only changes the fragment.
+  window.addEventListener("hashchange", () => {
+    if (parseAccountPath(location.pathname, s.base) && location.hash !== "") route();
+  });
 
   return { locale, route, open, isActive: () => active };
 }
