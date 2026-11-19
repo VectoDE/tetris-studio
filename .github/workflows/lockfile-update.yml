@@ -1,0 +1,46 @@
+name: Cargo.lock update (temporary)
+
+# One-off helper for R4-M2: no Rust toolchain on the maintainer machine, so the
+# semver-compatible lockfile update runs here. It needs no write access: the
+# updated Cargo.lock is uploaded as an artifact and committed by hand.
+# Removed again in the follow-up commit.
+on:
+  push:
+    branches: [consolidate/main]
+    paths: [.github/workflows/lockfile-update.yml]
+
+permissions: {}
+
+jobs:
+  update:
+    name: cargo update (semver-compatible)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - name: Update the affected crates
+        working-directory: src-tauri
+        run: |
+          set -euo pipefail
+          cargo --version
+          cargo update -p rustls -p rustls-webpki -p tokio -p webpki-root-certs -p anyhow
+          # quick-xml >= 0.41 (RUSTSEC-2026-0194/0195) comes with plist >= 1.10.
+          cargo update -p plist
+          grep -A1 -E '^name = "(plist|quick-xml|rustls|rustls-webpki|tokio|webpki-root-certs|anyhow)"$' Cargo.lock
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff --stat -- Cargo.lock
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-lock
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 3
