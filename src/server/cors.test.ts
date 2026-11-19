@@ -85,7 +85,11 @@ describe("cors", () => {
   it("limits preflights per IP (IPv6 per /64) and recovers after the window", () => {
     let t = 0;
     const cors = make(() => t, 2);
-    const pre = (ip: string) => cors({ method: "OPTIONS", origin: ORIGIN, requestMethod: "POST", ip });
+    const pre = (ip: string) => {
+      const r = cors({ method: "OPTIONS", origin: ORIGIN, requestMethod: "POST", ip });
+      if (r.kind !== "preflight") throw new Error("expected a preflight answer");
+      return r;
+    };
     expect(pre("2001:db8:1:2::1").status).toBe(204);
     expect(pre("2001:db8:1:2::ffff").status).toBe(204);
     const limited = pre("2001:db8:1:2::abcd");
