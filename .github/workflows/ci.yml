@@ -222,6 +222,109 @@ jobs:
         working-directory: server
         run: npm audit --omit=dev --audit-level=high
 
+  cargo-audit:
+    name: Rust dependency audit (osv-scanner, src-tauri/Cargo.lock)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # Official release binary, verified against this SHA-256 sum before use.
+      OSV_SCANNER_VERSION: "2.6.0"
+      OSV_SCANNER_SHA256: "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Scan Cargo.lock (fails on fixable HIGH/CRITICAL and fixable unrated advisories)
+        run: |
+          set -euo pipefail
+          # Exit code 1 only means "advisories found"; the gate below decides.
+          rc=0
+          osv-scanner scan -L src-tauri/Cargo.lock --format json > "$RUNNER_TEMP/osv.json" || rc=$?
+          if [ "$rc" -gt 1 ]; then echo "::error::osv-scanner failed (exit $rc)"; exit "$rc"; fi
+          osv-scanner scan -L src-tauri/Cargo.lock --format table || true
+          # Gate: an advisory group fails when a fixed version exists and its
+          # CVSS score is >= 7.0, or it has no score (RustSec unsoundness and
+          # certificate issues often carry none) and is not a plain
+          # "unmaintained" notice. Unfixable notices stay visible above.
+          blocking="$(jq -r '
+            [ .results[]?.packages[]? as $p
+              | $p.groups[]? as $g
+              | [ $p.vulnerabilities[]? | select(.id as $id | $g.ids | index($id)) ] as $vs
+              | select([ $vs[] | .affected[]?.ranges[]?.events[]? | has("fixed") ] | any)
+              | (($g.max_severity // "") | if . == "" then null else tonumber end) as $s
+              | select(if $s == null
+                       then ([ $vs[] | .summary // "" | test("unmaintained"; "i") ] | all | not)
+                       else $s >= 7 end)
+              | "\($p.package.name) \($p.package.version): \($g.ids | join(", ")) (severity \($s // "unrated"))"
+            ] | .[]' "$RUNNER_TEMP/osv.json")"
+          if [ -n "$blocking" ]; then
+            echo "::error::fixable HIGH/CRITICAL or unrated advisories in src-tauri/Cargo.lock"
+            echo "$blocking"
+            exit 1
+          fi
+          echo "no blocking advisories"
+
+  desktop-build:
+    name: Desktop launcher build (manual, ${{ matrix.os }})
+    # Full Tauri builds take long, so they run on demand only:
+    #   gh workflow run ci.yml --ref <branch>
+    # Same steps as release.yml (desktop-launcher), without uploading anything.
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - run: npm ci --ignore-scripts
+      - name: Build launcher
+        env:
+          TAURI_ARGS: ${{ matrix.args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra extra <<< "$TAURI_ARGS"
+          npx tauri build "${extra[@]}"
+      - name: Cargo.lock was used as committed
+        shell: bash
+        run: git diff --exit-code -- src-tauri/Cargo.lock
+
   workflow-lint:
     name: Lint workflows and Dockerfile (actionlint, zizmor, hadolint)
     runs-on: ubuntu-latest
