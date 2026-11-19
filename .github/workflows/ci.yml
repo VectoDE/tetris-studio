@@ -184,12 +184,13 @@ jobs:
         run: |
           set -euo pipefail
           # Every digest-pinned image of the local stack (mysql, prometheus, grafana).
+          # Accepted upstream findings with expiry: .trivyignore.compose.yaml (issue #17).
           mapfile -t images < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*\).*/\1/p' docker-compose.yml)
           test "${#images[@]}" -gt 0
           rc=0
           for img in "${images[@]}"; do
             echo "::group::$img"
-            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$img" || rc=1
+            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.compose.yaml --exit-code 1 "$img" || rc=1
             echo "::endgroup::"
           done
           exit "$rc"
