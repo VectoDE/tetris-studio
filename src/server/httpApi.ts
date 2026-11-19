@@ -108,7 +108,11 @@ const RULES = {
   registerPerIp: [5, 60 * 60_000],
   replayPerAccount: [30, 60_000],
   savePerAccount: [60, 60_000],
+  /** Every telemetry request, checked before the session lookup. */
   telemetryPerIp: [120, 60_000],
+  /** Telemetry without a valid session (much lower, per IPv4 address / IPv6 /64). */
+  telemetryAnonPerIp: [20, 60_000],
+  telemetryPerAccount: [60, 60_000],
   /** Public reads, and every authenticated route before its session lookup. */
   readPerIp: [300, 60_000],
 } as const;
@@ -347,7 +351,10 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (!b) return json(400, { ok: false, reason: "bad_request" });
       // Optional login: the account comes from the token, never from the body.
       const accountId = await sessionAccount(req);
+      const rl2 = accountId ? limited("telemetryPerAccount", accountId) : limited("telemetryAnonPerIp", ip);
+      if (rl2) return rl2;
       const out = await recordEvent(deps.db, { event: b.event, accountId, payload: b.payload });
+      if (!out.ok && out.reason === "login_required") return unauthorized();
       return json(out.ok ? 202 : 422, out);
     }
 

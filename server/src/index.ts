@@ -11,6 +11,7 @@ import { bodyLimitFor, createApi } from "../../src/server/httpApi";
 import { TokenBucket } from "../../src/server/rateLimit";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
 import { createGameMetrics } from "../../src/telemetry/metrics";
+import { purgeOldTelemetry } from "../../src/server/telemetryService";
 import { scryptHasher } from "./scryptHasher";
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -126,6 +127,16 @@ const purgeSessions = () =>
     .catch((e) => console.error("[sessions] purge failed", e));
 void purgeSessions();
 setInterval(purgeSessions, SESSION_PURGE_MS).unref();
+
+// Telemetry retention: events older than 90 days are deleted every hour.
+const purgeTelemetry = () =>
+  purgeOldTelemetry(db, Date.now())
+    .then((n) => {
+      if (n > 0) console.log(`[telemetry] purged ${n} event(s) past retention`);
+    })
+    .catch((e) => console.error("[telemetry] purge failed", e));
+void purgeTelemetry();
+setInterval(purgeTelemetry, SESSION_PURGE_MS).unref();
 
 const SECURITY_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",

@@ -352,6 +352,25 @@ export class MysqlDatabase implements Database {
     return Number(rows[0]?.n ?? 0);
   }
 
+  /**
+   * Deletes in batches (index idx_telemetry_created) so one purge never holds
+   * long row locks; a bounded number of rounds per call, the next hourly run
+   * picks up the rest.
+   */
+  async purgeTelemetry(before: number): Promise<number> {
+    const BATCH = 5000;
+    let removed = 0;
+    for (let round = 0; round < 200; round++) {
+      const [res] = await this.pool.execute<ResultSetHeader>(
+        `DELETE FROM telemetry WHERE created_at < ? ORDER BY id LIMIT ${BATCH}`,
+        [before],
+      );
+      removed += res.affectedRows;
+      if (res.affectedRows < BATCH) break;
+    }
+    return removed;
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
   }

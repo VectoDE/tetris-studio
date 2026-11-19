@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryDatabase } from "./db";
-import { recordEvent } from "./telemetryService";
+import { purgeOldTelemetry, recordEvent, TELEMETRY_RETENTION_MS } from "./telemetryService";
 
 describe("telemetryService", () => {
   it("records known events and counts them", async () => {
@@ -21,6 +21,29 @@ describe("telemetryService", () => {
     const db = new InMemoryDatabase();
     await recordEvent(db, { event: "purchase", accountId: "a", payload: { sku: "skin_synthwave", price: 500 } });
     expect(await db.countTelemetry("purchase")).toBe(1);
+  });
+
+  it("refuses purchase and match events without an account (R4-L2)", async () => {
+    const db = new InMemoryDatabase();
+    for (const event of ["purchase", "match_start", "match_end"]) {
+      expect(await recordEvent(db, { event })).toEqual({ ok: false, reason: "login_required" });
+      expect(await recordEvent(db, { event, accountId: null })).toEqual({ ok: false, reason: "login_required" });
+      expect(await db.countTelemetry(event)).toBe(0);
+    }
+    expect(await recordEvent(db, { event: "error" })).toEqual({ ok: true });
+  });
+
+  it("purges events older than the 90-day retention (R4-L2)", async () => {
+    const db = new InMemoryDatabase();
+    const now = 1_000 * TELEMETRY_RETENTION_MS;
+    const at = (createdAt: number) => db.recordTelemetry({ accountId: null, event: "game_end", payload: null, createdAt });
+    await at(now - TELEMETRY_RETENTION_MS - 1);
+    await at(now - TELEMETRY_RETENTION_MS);
+    await at(now - 1000);
+    expect(TELEMETRY_RETENTION_MS).toBe(90 * 24 * 60 * 60 * 1000);
+    expect(await purgeOldTelemetry(db, now)).toBe(1);
+    expect(await db.countTelemetry("game_end")).toBe(2);
+    expect(await purgeOldTelemetry(db, now)).toBe(0);
   });
 
   it("rejects oversized payloads and non-string event names", async () => {

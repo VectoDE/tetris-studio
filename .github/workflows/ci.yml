@@ -118,6 +118,10 @@ jobs:
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/001-replay-unique-ranked-guards.sql
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/002-device-token-generation.sql
           docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/003-email-binary-collation.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/004-telemetry-retention-index.sql
+          # 004 checks before it adds the index, so a second run must pass too.
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/004-telemetry-retention-index.sql
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW INDEX FROM telemetry WHERE Key_name = 'idx_telemetry_created'" | grep idx_telemetry_created >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW FULL COLUMNS FROM accounts LIKE 'email'" | grep -w utf8mb4_bin >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW CREATE TABLE replays\G" | grep uq_replays_match_account >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM match_players LIKE 'input_digest'" | grep input_digest >/dev/null

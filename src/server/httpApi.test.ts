@@ -587,6 +587,45 @@ describe("httpApi: robustness", () => {
     expect(stored).toBeNull();
   });
 
+  it("telemetry: purchase and match events need a session (R4-L2)", async () => {
+    const { call, db } = setup();
+    for (const event of ["purchase", "match_start", "match_end"]) {
+      const r = await call({ method: "POST", path: "/telemetry", body: JSON.stringify({ event }) });
+      expect(r.status).toBe(401);
+      expect(r.headers?.["www-authenticate"]).toBe("Bearer");
+      // A made-up token is no session either.
+      const forged = await call({
+        method: "POST",
+        path: "/telemetry",
+        headers: { authorization: "Bearer " + "ab".repeat(32) },
+        body: JSON.stringify({ event }),
+      });
+      expect(forged.status).toBe(401);
+      expect(await db.countTelemetry(event)).toBe(0);
+    }
+    const { auth } = await registerAndLogin(call, "buyer@example.com", "buyer");
+    const ok = await call({ method: "POST", path: "/telemetry", headers: auth, body: JSON.stringify({ event: "purchase" }) });
+    expect(ok.status).toBe(202);
+    expect(await db.countTelemetry("purchase")).toBe(1);
+  });
+
+  it("telemetry: anonymous senders get a much lower limit than accounts (R4-L2)", async () => {
+    const { call, advance } = setup();
+    const anon = () => call({ method: "POST", path: "/telemetry", body: JSON.stringify({ event: "game_start" }) });
+    for (let i = 0; i < 20; i++) expect((await anon()).status).toBe(202);
+    const limited = await anon();
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers?.["retry-after"])).toBeGreaterThan(0);
+    // Logged-in players on the same network still have their own budget.
+    const { auth } = await registerAndLogin(call, "player@example.com", "player");
+    const authed = () =>
+      call({ method: "POST", path: "/telemetry", headers: auth, body: JSON.stringify({ event: "game_start" }) });
+    for (let i = 0; i < 60; i++) expect((await authed()).status).toBe(202);
+    expect((await authed()).status).toBe(429);
+    advance(60_000);
+    expect((await anon()).status).toBe(202);
+  });
+
   it("has tight body limits per route and none for unknown routes", () => {
     expect(bodyLimitFor("POST", "/auth/login")).toBe(4096);
     expect(bodyLimitFor("POST", "/telemetry")).toBe(8192);

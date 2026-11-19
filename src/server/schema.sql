@@ -134,7 +134,8 @@ CREATE TABLE IF NOT EXISTS telemetry (
   payload    JSON NULL,
   created_at BIGINT NOT NULL,
   PRIMARY KEY (id),
-  KEY idx_telemetry_event (event)
+  KEY idx_telemetry_event (event),
+  KEY idx_telemetry_created (created_at)
 ) ENGINE=InnoDB;
 
 -- Cloud save: one synced blob per account (last-write-wins by updated_at).

@@ -150,6 +150,8 @@ export interface Database {
 
   recordTelemetry(e: TelemetryEvent): Promise<void>;
   countTelemetry(event: string): Promise<number>;
+  /** Delete telemetry events created before `before` (epoch ms); returns how many were removed. */
+  purgeTelemetry(before: number): Promise<number>;
 
   close(): Promise<void>;
 }
@@ -339,6 +341,13 @@ export class InMemoryDatabase implements Database {
 
   async countTelemetry(event: string): Promise<number> {
     return this.telemetry.filter((t) => t.event === event).length;
+  }
+
+  async purgeTelemetry(before: number): Promise<number> {
+    const kept = this.telemetry.filter((t) => t.createdAt >= before);
+    const removed = this.telemetry.length - kept.length;
+    this.telemetry = kept;
+    return removed;
   }
 
   async close(): Promise<void> {
