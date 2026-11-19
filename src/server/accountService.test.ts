@@ -47,8 +47,9 @@ describe("accountService", () => {
   it("refuses e-mails with invisible or control characters (no look-alike login keys)", async () => {
     const db = new InMemoryDatabase();
     const h = fakeHasher();
-    // Zero-width space, soft hyphen, word joiner, BOM, a control character.
-    for (const email of ["jo​hn@example.com", "jo­hn@example.com", "john@exa⁠mple.com", "﻿john@example.com", "jo\u0007hn@example.com"]) {
+    // Zero-width space, soft hyphen, word joiner, BOM, a control character
+    // (inside the address; leading/trailing whitespace incl. BOM is trimmed).
+    for (const email of ["jo​hn@example.com", "jo­hn@example.com", "john@exa⁠mple.com", "jo﻿hn@example.com", "jo\u0007hn@example.com"]) {
       expect(loginEmailKey(email, "supersecret")).toBeNull();
       expect(await registerAccount(db, h, { ...valid, email })).toMatchObject({ reason: "invalid" });
     }
