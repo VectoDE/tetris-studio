@@ -68,17 +68,18 @@ export async function solveChallenge(container: HTMLElement, siteKey: string, la
   const api = await loadTurnstile();
   container.replaceChildren();
   return new Promise<string>((resolve, reject) => {
-    let id: string | undefined;
+    // Holder instead of a const: a callback may fire before render() returns.
+    const widget: { id?: string } = {};
     const cleanup = () => {
-      if (id !== undefined) {
+      if (widget.id !== undefined) {
         try {
-          api.remove(id);
+          api.remove(widget.id);
         } catch {
           /* widget already gone */
         }
       }
     };
-    id = api.render(container, {
+    widget.id = api.render(container, {
       sitekey: siteKey,
       action: TURNSTILE_ACTION,
       language,
