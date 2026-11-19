@@ -62,6 +62,9 @@ jobs:
       - name: Build (CSP connect-src includes the gateway from vars.GATEWAY_URL)
         env:
           GATEWAY_URL: ${{ vars.GATEWAY_URL }}
+          # Optional: account API elsewhere than the gateway, sub-path hosting.
+          API_URL: ${{ vars.API_URL }}
+          BASE_PATH: ${{ vars.BASE_PATH }}
         run: npm run build
       - name: Package web build
         run: |
@@ -176,6 +179,8 @@ jobs:
           # wss:// endpoint of the multiplayer gateway; added to the CSP
           # connect-src of both the bundled web app and the Tauri window.
           GATEWAY_URL: ${{ vars.GATEWAY_URL }}
+          # Optional: account API elsewhere than the gateway (https://).
+          API_URL: ${{ vars.API_URL }}
         shell: bash
         run: |
           set -euo pipefail

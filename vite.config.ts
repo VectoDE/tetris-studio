@@ -1,7 +1,18 @@
 import { defineConfig } from "vitest/config";
 import type { Plugin } from "vite";
 import { VitePWA } from "vite-plugin-pwa";
-import { connectSrcFromEnv } from "./scripts/gateway-origin.mjs";
+import {
+  FRAME_SRC,
+  SCRIPT_SRC,
+  apiBaseUrlFromEnv,
+  basePathFromEnv,
+  connectSrcFromEnv,
+} from "./scripts/gateway-origin.mjs";
+
+/** Public path of the build (BASE_PATH, default "/"; see scripts/gateway-origin.mjs). */
+const BASE = basePathFromEnv();
+/** basePath() allows only [A-Za-z0-9._~-/], so "." is the only regex character to escape. */
+const escapeRe = (s: string) => s.replace(/\./g, "\\.");
 
 /**
  * Content-Security-Policy for the production build (no 'unsafe-inline' /
@@ -11,12 +22,16 @@ import { connectSrcFromEnv } from "./scripts/gateway-origin.mjs";
  */
 const CSP = [
   "default-src 'self'",
-  "script-src 'self'",
+  // Turnstile (human check on throttled logins): loader script and widget
+  // frame from https://challenges.cloudflare.com only, no inline or eval.
+  `script-src ${SCRIPT_SRC}`,
+  `frame-src ${FRAME_SRC}`,
   "style-src 'self'",
   "img-src 'self' data:",
   "font-src 'self' data:",
   // ipc: is the Tauri desktop bridge; harmless in browsers. The multiplayer
-  // gateway (wss://) comes from GATEWAY_URL at build time.
+  // gateway (wss://) and the HTTP API (https://, derived from GATEWAY_URL or
+  // set with API_URL) come from the environment at build time.
   `connect-src ${connectSrcFromEnv()}`,
   "worker-src 'self'",
   "manifest-src 'self'",
@@ -37,7 +52,13 @@ function cspMeta(): Plugin {
 }
 
 export default defineConfig({
-  base: "./",
+  base: BASE,
+  // Unknown paths (the /account/* pages) get index.html in dev and preview.
+  appType: "spa",
+  define: {
+    // Base URL of the account API ("" = not configured in this build).
+    __API_BASE__: JSON.stringify(apiBaseUrlFromEnv()),
+  },
   build: {
     target: "es2022",
     outDir: "dist",
@@ -66,6 +87,10 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,png,svg,woff2}"],
         cleanupOutdatedCaches: true,
+        // Offline and installed app: the account pages are served from the
+        // cached index.html (the client routes them itself).
+        navigateFallback: "index.html",
+        navigateFallbackAllowlist: [new RegExp(`^${escapeRe(BASE)}account(?:/|$)`)],
       },
     }),
   ],
