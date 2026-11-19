@@ -104,6 +104,30 @@ Releases are cut from `main` only, by pushing a signed tag `vX.Y.Z` that points
 at a commit on `main`. `release.yml` verifies that, builds the web bundle and,
 when enabled, the launcher and store jobs. There are no promotion branches.
 
+### Signed releases (build provenance)
+
+Status: prepared, active once the repository is public.
+
+- The `provenance` job in `release.yml` signs the web bundle
+  (`tetris-studio-web.tar.gz`) with `actions/attest-build-provenance`:
+  a keyless Sigstore signature over SLSA build provenance (which workflow,
+  commit and tag built it). Check a download with
+  `gh attestation verify tetris-studio-web.tar.gz -R VectoDE/tetris-studio`.
+- Artifact attestations are free for public repositories only. For private
+  repositories GitHub requires GitHub Enterprise Cloud
+  ([attest-build-provenance README](https://github.com/actions/attest-build-provenance)).
+  The job is skipped while the repository is private and starts working by
+  itself with the first release after publication; nothing else to change.
+- Not used meanwhile: Sigstore `cosign sign-blob` (keyless) would be free in a
+  private repository too, but writes every signature with its certificate to
+  the public Rekor transparency log. The certificate names the repository,
+  workflow, tag and commit, so the private repository would be disclosed.
+  That is a decision for the owner, not a default.
+- Until then every release carries `tetris-studio-web.tar.gz.sha256` (integrity
+  against transfer errors, not a signature: it comes from the same release).
+- Launcher installers are not attested yet; they need code signing first
+  (see "Code signing").
+
 ## Web / PWA
 
 The web build (`npm run build`) is a static bundle that is installable as a

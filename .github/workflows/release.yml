@@ -97,6 +97,32 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: gh release create "$TAG" --verify-tag --generate-notes release/*
 
+  provenance:
+    name: Sign web build (SLSA build provenance)
+    needs: web
+    # Artifact attestations are free for public repositories only; private
+    # repositories need GitHub Enterprise Cloud. The job therefore turns on by
+    # itself once the repository is public (docs/PUBLISHING.md, "Signed
+    # releases"). Separate job, so id-token/attestations are never granted
+    # while it is skipped.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download web build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tetris-studio-web
+          path: release
+      - name: Attest build provenance (Sigstore, keyless)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/tetris-studio-web.tar.gz
+
   # ---- Gated jobs (disabled until configured) ---------------------------------
 
   desktop-launcher:
