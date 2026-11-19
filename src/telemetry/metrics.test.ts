@@ -33,4 +33,14 @@ describe("MetricsRegistry", () => {
     expect(out).toContain("tetris_players_online 3");
     expect(out.endsWith("\n")).toBe(true);
   });
+
+  it("registers the load-shedding counters used by the runbook (R4-I1)", () => {
+    const r = createGameMetrics();
+    r.inc("tetris_http_overloaded_total");
+    r.inc("tetris_ws_refused_total", 2);
+    const out = r.render();
+    expect(out).toContain("# TYPE tetris_http_overloaded_total counter");
+    expect(out).toContain("tetris_http_overloaded_total 1");
+    expect(out).toContain("tetris_ws_refused_total 2");
+  });
 });

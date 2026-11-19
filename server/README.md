@@ -117,7 +117,58 @@ compose). Existing databases are upgraded with the scripts in
 ```bash
 mysql -u <admin> -p tetris < src/server/migrations/001-replay-unique-ranked-guards.sql
 mysql -u <admin> -p tetris < src/server/migrations/002-device-token-generation.sql
+mysql -u <admin> -p tetris < src/server/migrations/003-email-binary-collation.sql
+mysql -u <admin> -p tetris < src/server/migrations/004-telemetry-retention-index.sql
 ```
+
+## Operations runbook
+
+### Load shedding (`503` with `retry-after: 1`)
+
+The gateway refuses work it cannot finish soon instead of queueing it
+without bound. A `503 { "reason": "busy" }` is expected behaviour under
+load, not a crash:
+
+| Where | Limit | Code |
+| --- | --- | --- |
+| Password hashing (register, login) | 4 at a time, 32 waiting | `server/src/scryptHasher.ts` (`HASH_GATE`) |
+| Replay verification (`POST /replay`) | 2 at a time, 8 waiting, 200 ms compute budget | `src/server/replayService.ts` |
+| Serialised logins of a throttled account | 8 waiting per account | `src/server/loginGuard.ts` (`LOGIN_LIMITS`) |
+| WebSocket upgrades | `MAX_CONNECTIONS` in total (`503 server full`) | `server/src/index.ts` |
+
+What to watch (internal `/metrics`):
+
+- `tetris_http_overloaded_total`: every HTTP `503`. A short spike during a
+  login or registration flood is fine: the hashing gate keeps memory at
+  about 4 x 32 MiB and the rest of the API keeps answering.
+- `tetris_ws_refused_total`: refused WebSocket upgrades (wrong origin,
+  more than 10 new connections in a burst or 30 per minute per IPv4
+  address / IPv6 /64, `MAX_CONNECTIONS`, `MAX_CONNECTIONS_PER_IP`).
+
+When the counters keep rising:
+
+1. Check whether the load is legitimate (launch, event) or a flood from a
+   few networks (proxy or CDN logs; the per-IP limits group IPv6 by /64).
+2. Flood from few networks: block them at the proxy or CDN (for example a
+   Cloudflare WAF rule). The gateway limits are per process and only keep
+   it alive; they do not replace an edge rule.
+3. Legitimate load: add gateway instances behind the proxy. Do not raise
+   the hashing gate on the same machine; every extra slot costs 32 MiB and
+   CPU time. Note that rate limits are per process (see `rateLimit.ts`).
+4. Many `503` on `POST /replay` only: verification queues up behind long
+   matches; the replay is not stored, the client has to send it again.
+
+Clients should honour `retry-after`. The web client does not read the
+header yet (no automatic retry).
+
+### Data retention
+
+- Sessions: expired sessions are deleted every hour.
+- Telemetry: events older than 90 days are deleted every hour
+  (`TELEMETRY_RETENTION_MS` in `src/server/telemetryService.ts`, batched
+  `DELETE` on `idx_telemetry_created`). `purchase`, `match_start` and
+  `match_end` are only accepted with a valid session; anonymous senders
+  get 20 events per minute and network, accounts 60 per minute.
 
 ## Health
 

@@ -148,6 +148,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 
 function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
   if (res.headersSent) return;
+  // Load shedding (see "Operations runbook" in server/README.md).
+  if (status === 503) metrics.inc("tetris_http_overloaded_total");
   res.writeHead(status, { ...SECURITY_HEADERS, ...headers });
   res.end(body === undefined ? undefined : JSON.stringify(body));
 }
@@ -231,12 +233,16 @@ const wss = new WebSocketServer({
   server: http,
   maxPayload: MAX_CLIENT_MESSAGE_BYTES,
   verifyClient: (info, done) => {
+    const refuse = (code: number, reason: string) => {
+      metrics.inc("tetris_ws_refused_total");
+      done(false, code, reason);
+    };
     const origin = info.origin || info.req.headers.origin;
-    if (origin && !ALLOWED_ORIGINS.has(origin)) return done(false, 403, "origin not allowed");
+    if (origin && !ALLOWED_ORIGINS.has(origin)) return refuse(403, "origin not allowed");
     const ip = rateLimitKey(clientIp(info.req));
-    if (!newConnectionRate.take(ip)) return done(false, 429, "too many new connections");
-    if (openConnections >= MAX_CONNECTIONS) return done(false, 503, "server full");
-    if ((connectionsPerIp.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return done(false, 429, "too many connections");
+    if (!newConnectionRate.take(ip)) return refuse(429, "too many new connections");
+    if (openConnections >= MAX_CONNECTIONS) return refuse(503, "server full");
+    if ((connectionsPerIp.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return refuse(429, "too many connections");
     done(true);
   },
 });

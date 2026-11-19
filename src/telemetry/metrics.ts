@@ -76,5 +76,7 @@ export function createGameMetrics(): MetricsRegistry {
     .register("tetris_players_online", "gauge", "Connected players")
     .register("tetris_queue_waiting", "gauge", "Players waiting in matchmaking")
     .register("tetris_replays_submitted_total", "counter", "Replays submitted")
-    .register("tetris_replays_rejected_total", "counter", "Replays rejected by anti-cheat");
+    .register("tetris_replays_rejected_total", "counter", "Replays rejected by anti-cheat")
+    .register("tetris_http_overloaded_total", "counter", "HTTP requests shed with 503 (hashing/replay queues full)")
+    .register("tetris_ws_refused_total", "counter", "WebSocket upgrades refused (origin, new-connection rate, caps)");
 }
