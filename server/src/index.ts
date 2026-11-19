@@ -8,7 +8,7 @@ import { recordMatchResult } from "../../src/server/rankingService";
 import { currentSeason } from "../../src/competitive/season";
 import { authenticateSession, purgeExpiredSessions, type TokenCrypto } from "../../src/server/sessionService";
 import { bodyLimitFor, createApi } from "../../src/server/httpApi";
-import { TokenBucket } from "../../src/server/rateLimit";
+import { KeyedTokenBucket, TokenBucket } from "../../src/server/rateLimit";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { purgeOldTelemetry } from "../../src/server/telemetryService";
@@ -217,6 +217,12 @@ http.headersTimeout = 15_000;
 // ---- WebSocket gateway -------------------------------------------------------
 
 const connectionsPerIp = new Map<string, number>();
+/**
+ * New WebSocket connections per IPv4 address / IPv6 /64: bursts of 10, then
+ * one every 2 s (30/min). Checked in verifyClient, i.e. before the upgrade and
+ * long before the session lookup of `hello`.
+ */
+const newConnectionRate = new KeyedTokenBucket(0.5, 10);
 /** Heartbeat state per socket: false once a ping went unanswered. */
 const answeredPing = new WeakMap<WebSocket, boolean>();
 let openConnections = 0;
@@ -228,6 +234,7 @@ const wss = new WebSocketServer({
     const origin = info.origin || info.req.headers.origin;
     if (origin && !ALLOWED_ORIGINS.has(origin)) return done(false, 403, "origin not allowed");
     const ip = rateLimitKey(clientIp(info.req));
+    if (!newConnectionRate.take(ip)) return done(false, 429, "too many new connections");
     if (openConnections >= MAX_CONNECTIONS) return done(false, 503, "server full");
     if ((connectionsPerIp.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return done(false, 429, "too many connections");
     done(true);

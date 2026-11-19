@@ -101,6 +101,62 @@ export class TokenBucket {
   }
 }
 
+/**
+ * One {@link TokenBucket} per key (e.g. new WebSocket connections per IPv4
+ * address / IPv6 /64), with a bounded key table. Keys are kept in order of
+ * last use; when the table is full, only buckets that have refilled
+ * completely (i.e. carry no state worth keeping) are dropped. If none can be
+ * dropped, new keys are refused (fail-closed, as in {@link RateLimiter}).
+ */
+export class KeyedTokenBucket {
+  private buckets = new Map<string, { tokens: number; last: number }>();
+
+  constructor(
+    private readonly perSecond: number,
+    private readonly burst: number,
+    private readonly now: () => number = () => Date.now(),
+    private readonly maxKeys = 100_000,
+  ) {
+    if (!(perSecond > 0) || !(burst >= 1)) throw new RangeError("perSecond must be > 0 and burst >= 1");
+  }
+
+  take(key: string): boolean {
+    const t = this.now();
+    let b = this.buckets.get(key);
+    if (b) {
+      b.tokens = this.refilled(b, t);
+      b.last = t;
+      // Re-inserted at the end: the map stays ordered by last use.
+      this.buckets.delete(key);
+    } else {
+      if (this.buckets.size >= this.maxKeys && !this.evictFull(t)) return false;
+      b = { tokens: this.burst, last: t };
+    }
+    this.buckets.set(key, b);
+    if (b.tokens < 1) return false;
+    b.tokens -= 1;
+    return true;
+  }
+
+  size(): number {
+    return this.buckets.size;
+  }
+
+  private refilled(b: { tokens: number; last: number }, t: number): number {
+    return Math.min(this.burst, b.tokens + (Math.max(0, t - b.last) / 1000) * this.perSecond);
+  }
+
+  /** Drop fully refilled buckets from the front (least recently used); true if there is room afterwards. */
+  private evictFull(t: number): boolean {
+    while (this.buckets.size >= this.maxKeys) {
+      const first = this.buckets.entries().next();
+      if (first.done || this.refilled(first.value[1], t) < this.burst) return false;
+      this.buckets.delete(first.value[0]);
+    }
+    return true;
+  }
+}
+
 export interface BackoffRule {
   /** Failures allowed before any delay applies. */
   freeFailures: number;

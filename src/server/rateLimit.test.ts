@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FailureBackoff, RateLimiter, TokenBucket } from "./rateLimit";
+import { FailureBackoff, KeyedTokenBucket, RateLimiter, TokenBucket } from "./rateLimit";
 
 describe("RateLimiter", () => {
   it("allows up to the limit per window, then blocks until the window resets", () => {
@@ -74,5 +74,42 @@ describe("TokenBucket", () => {
     t = 100; // +1 token at 10/s
     expect(b.take()).toBe(true);
     expect(b.take()).toBe(false);
+  });
+});
+
+describe("KeyedTokenBucket (new WebSocket connections per IP, R4-L3)", () => {
+  it("allows a burst per key, then refills at the configured rate", () => {
+    let t = 0;
+    const b = new KeyedTokenBucket(0.5, 3, () => t);
+    expect([b.take("a"), b.take("a"), b.take("a"), b.take("a")]).toEqual([true, true, true, false]);
+    // Other keys have their own bucket.
+    expect(b.take("b")).toBe(true);
+    t = 1999;
+    expect(b.take("a")).toBe(false);
+    t = 2000 + 1999; // the refused attempt at 1999 must not cost a token
+    expect(b.take("a")).toBe(true);
+    expect(b.take("a")).toBe(false);
+  });
+
+  it("never tracks more than maxKeys keys and keeps busy keys under a flood (fail-closed)", () => {
+    let t = 0;
+    const b = new KeyedTokenBucket(1, 2, () => t, 3);
+    expect(b.take("victim-net")).toBe(true);
+    expect(b.take("victim-net")).toBe(true);
+    expect(b.take("x1")).toBe(true);
+    expect(b.take("x2")).toBe(true);
+    // Table full, nothing refilled: new keys are refused, the drained key stays drained.
+    expect(b.take("x3")).toBe(false);
+    expect(b.take("victim-net")).toBe(false);
+    expect(b.size()).toBe(3);
+    // Once buckets have refilled completely they carry no state and make room.
+    t = 2000;
+    expect(b.take("x3")).toBe(true);
+    expect(b.size()).toBeLessThanOrEqual(3);
+  });
+
+  it("rejects nonsensical parameters", () => {
+    expect(() => new KeyedTokenBucket(0, 5)).toThrow(RangeError);
+    expect(() => new KeyedTokenBucket(1, 0)).toThrow(RangeError);
   });
 });
