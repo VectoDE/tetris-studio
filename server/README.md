@@ -172,9 +172,12 @@ mysql -u <admin> -p tetris < src/server/migrations/004-telemetry-retention-index
 mysql -u <admin> -p tetris < src/server/migrations/005-email-verification.sql
 ```
 
-Migration 005 takes accounts that exist before it over as confirmed (they
-had no way to confirm). It checks every step first, so running it twice is
+Migration 005 takes accounts that exist before it over as confirmed (value
+`0`, they had no way to confirm). That happens inside the one `ALTER` that
+adds the column, so an interrupted run cannot leave old accounts unconfirmed
+(they would be purged). It checks every step first, so running it twice is
 harmless; the second run never confirms accounts registered in between.
+Run it before the new gateway starts.
 
 ## Operations runbook
 

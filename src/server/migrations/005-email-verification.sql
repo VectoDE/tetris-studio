@@ -6,23 +6,22 @@
 USE tetris;
 
 -- 1. accounts.email_verified_at. Accounts that exist before this migration
---    could never confirm their address; they are taken over as confirmed
---    (their created_at), in the same run that adds the column, so a second
---    run never confirms accounts registered after the migration.
+--    could never confirm their address, so they count as confirmed: the
+--    column comes with DEFAULT 0 ("confirmed before confirmation existed"),
+--    which MySQL writes into every existing row as part of the one ALTER.
+--    There is no separate UPDATE, so an interrupted run cannot leave old
+--    accounts NULL (the purge would delete them; R5-M3). Rows that an old
+--    gateway inserts during the rollout get 0 too. The new gateway always
+--    inserts NULL explicitly for unconfirmed accounts. A second run finds
+--    the column and changes nothing.
 SET @have_col := (
   SELECT COUNT(*) FROM information_schema.columns
   WHERE table_schema = DATABASE() AND table_name = 'accounts' AND column_name = 'email_verified_at'
 );
 SET @ddl := IF(@have_col = 0,
-  'ALTER TABLE accounts ADD COLUMN email_verified_at BIGINT NULL AFTER created_at',
+  'ALTER TABLE accounts ADD COLUMN email_verified_at BIGINT NULL DEFAULT 0 AFTER created_at',
   'DO 0');
 PREPARE stmt FROM @ddl;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
-SET @dml := IF(@have_col = 0,
-  'UPDATE accounts SET email_verified_at = created_at WHERE email_verified_at IS NULL',
-  'DO 0');
-PREPARE stmt FROM @dml;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 

@@ -23,8 +23,10 @@ CREATE TABLE IF NOT EXISTS accounts (
   device_generation INT UNSIGNED NOT NULL DEFAULT 0,
   created_at   BIGINT       NOT NULL,
   -- Set when the owner opens the confirmation link. NULL: no login, and the
-  -- account is deleted 24 h after created_at (migration 005).
-  email_verified_at BIGINT  NULL,
+  -- account is deleted 24 h after created_at. 0: account from before
+  -- confirmation existed (migration 005). The gateway always inserts NULL
+  -- explicitly for a new account; the default only covers older writers.
+  email_verified_at BIGINT  NULL DEFAULT 0,
   PRIMARY KEY (id),
   UNIQUE KEY uq_accounts_email (email),
   UNIQUE KEY uq_accounts_username (username),
