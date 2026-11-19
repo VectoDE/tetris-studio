@@ -183,6 +183,10 @@ header yet (no automatic retry).
   `DELETE` on `idx_telemetry_created`). `purchase`, `match_start` and
   `match_end` are only accepted with a valid session; anonymous senders
   get 20 events per minute and network, accounts 60 per minute.
+  Each event has a payload schema (`TELEMETRY_PAYLOAD_SCHEMAS`): a flat
+  object with known fields only, typed and bounded, at most 4 KB in UTF-8.
+  Unknown fields or nesting get `422` with `reason: "invalid_payload"`, so
+  no free-form data (for example personal data) ends up in the table.
 
 ## Health
 

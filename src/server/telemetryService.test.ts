@@ -51,4 +51,33 @@ describe("telemetryService", () => {
     expect(await recordEvent(db, { event: "error", payload: { msg: "x".repeat(5000) } })).toEqual({ ok: false, reason: "payload_too_large" });
     expect(await recordEvent(db, { event: ["game_start"] })).toEqual({ ok: false, reason: "unknown_event" });
   });
+
+  it("measures the size limit in UTF-8 bytes", async () => {
+    const db = new InMemoryDatabase();
+    // 1400 characters, but 4200 bytes in UTF-8.
+    expect(await recordEvent(db, { event: "error", payload: { msg: "€".repeat(1400) } })).toEqual({ ok: false, reason: "payload_too_large" });
+  });
+
+  it("accepts only the fields of the event's payload schema", async () => {
+    const db = new InMemoryDatabase();
+    const ok = (event: string, payload: unknown, accountId: string | null = null) => recordEvent(db, { event, payload, accountId });
+    expect(await ok("game_end", { mode: "sprint", score: 1200, lines: 40, level: 5, durationMs: 90_000 })).toEqual({ ok: true });
+    expect(await ok("match_end", { matchId: "m1", result: "win" }, "a")).toEqual({ ok: true });
+    expect(await ok("error", { code: "E_AUDIO", msg: "context suspended" })).toEqual({ ok: true });
+    for (const [event, payload] of [
+      ["game_start", { mode: "sprint", email: "someone@example.com" }], // unknown field
+      ["game_start", { mode: { nested: true } }], // wrong type
+      ["game_start", "sprint"], // not an object
+      ["game_start", ["sprint"]], // array
+      ["game_start", null],
+      ["game_end", { score: -1 }], // out of range
+      ["game_end", { score: 1.5 }], // not an integer
+      ["error", { msg: "x".repeat(513) }], // longer than allowed
+    ] as const) {
+      expect(await ok(event, payload)).toEqual({ ok: false, reason: "invalid_payload" });
+    }
+    expect(await ok("match_end", { result: "maybe" }, "a")).toEqual({ ok: false, reason: "invalid_payload" });
+    expect(await ok("purchase", { sku: "skin", price: 500, card: "4111" }, "a")).toEqual({ ok: false, reason: "invalid_payload" });
+    expect(await db.countTelemetry("game_start")).toBe(0);
+  });
 });
