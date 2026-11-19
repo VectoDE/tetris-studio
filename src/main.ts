@@ -6,6 +6,7 @@ import { Renderer } from "./render/renderer";
 import { THEMES, themeById, type Theme } from "./render/theme";
 import { randomSeed } from "./engine/rng";
 import { getHighscores, recordResult } from "./storage/highscores";
+import { accountMenuLabel, setupAccount } from "./account";
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -16,6 +17,7 @@ function el<T extends HTMLElement>(id: string): T {
 const screens = {
   menu: el<HTMLElement>("menu"),
   game: el<HTMLElement>("game"),
+  account: el<HTMLElement>("account"),
 };
 
 const boardCanvas = el<HTMLCanvasElement>("board-canvas");
@@ -30,10 +32,29 @@ let controller: ModeController | null = null;
 let lastTime = 0;
 let rafId = 0;
 
+/* ---------------- Account pages (/account/*) ---------------- */
+const account = setupAccount({
+  root: el<HTMLElement>("account-root"),
+  base: import.meta.env.BASE_URL,
+  apiBase: __API_BASE__,
+  onShow: () => {
+    cancelAnimationFrame(rafId);
+    controller = null;
+    showScreen("account");
+  },
+  onLeave: () => {
+    refreshMenuScores();
+    showScreen("menu");
+    el<HTMLButtonElement>("account-btn").focus();
+  },
+});
+
 const input = new InputController({
   getGame: () => (controller && controller.game.status === "playing" ? controller.game : null),
   onPause: togglePause,
   onRestart: () => startRun(),
+  // Typing and buttons on the account pages keep their normal keys.
+  isEnabled: () => !account.isActive(),
 });
 input.attach();
 
@@ -217,10 +238,13 @@ el<HTMLButtonElement>("resume-btn").addEventListener("click", togglePause);
 el<HTMLButtonElement>("quit-btn").addEventListener("click", quitToMenu);
 el<HTMLButtonElement>("again-btn").addEventListener("click", startRun);
 el<HTMLButtonElement>("menu-btn").addEventListener("click", quitToMenu);
+const accountBtn = el<HTMLButtonElement>("account-btn");
+accountBtn.textContent = accountMenuLabel(account.locale);
+accountBtn.addEventListener("click", () => account.open("login"));
 
 buildModeButtons();
 buildThemeButtons();
 refreshMenuScores();
-showScreen("menu");
+if (!account.route()) showScreen("menu");
 
 setupPwa();

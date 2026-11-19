@@ -4,6 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#0b0d1a" />
+    <!-- Account links carry a one-time token in the fragment: never send a Referer. -->
+    <meta name="referrer" content="no-referrer" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -31,6 +33,7 @@
           </div>
 
           <button id="start-btn" class="primary">PLAY</button>
+          <button id="account-btn" type="button" class="account-entry">Account</button>
 
           <div class="menu-group">
             <label>Best results</label>
@@ -44,6 +47,11 @@
           </p>
         </div>
       </section>
+
+      <!-- Account pages (/account/login, /register, /forgot, /reset, /verify) -->
+      <main id="account" class="screen">
+        <div id="account-root" class="menu-card account-card"></div>
+      </main>
 
       <!-- Game screen -->
       <section id="game" class="screen">

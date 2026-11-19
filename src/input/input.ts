@@ -13,6 +13,17 @@ export interface InputHooks {
   getGame: () => Game | null;
   onPause: () => void;
   onRestart: () => void;
+  /**
+   * False while game keys must not be taken (e.g. on the account pages):
+   * the keys then keep their normal meaning (typing, Space on buttons).
+   */
+  isEnabled?: () => boolean;
+}
+
+/** Keys typed into a form control are never game input. */
+function isEditable(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 type Dir = -1 | 0 | 1;
@@ -65,6 +76,7 @@ export class InputController {
   private onKeyDown = (e: KeyboardEvent): void => {
     const action = KEY_BINDINGS[e.code];
     if (!action) return;
+    if (this.hooks.isEnabled?.() === false || isEditable(e.target)) return;
     e.preventDefault();
     if (this.held.has(e.code)) return; // ignore OS auto-repeat
     this.held.add(e.code);
