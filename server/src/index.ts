@@ -10,6 +10,7 @@ import { authenticateSession, purgeExpiredSessions, type TokenCrypto } from "../
 import { bodyLimitFor, createApi } from "../../src/server/httpApi";
 import { KeyedTokenBucket, TokenBucket } from "../../src/server/rateLimit";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
+import { createCors, parseOrigins } from "../../src/server/cors";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { purgeOldTelemetry } from "../../src/server/telemetryService";
 import { challengeConfigFromEnv } from "../../src/server/turnstile";
@@ -30,12 +31,13 @@ const TRUST_PROXY_HOPS = parseTrustProxy(process.env.TRUST_PROXY);
 const SESSION_PURGE_MS = 60 * 60_000;
 /** Unconfirmed accounts are gone at most 10 min after their 24 h. */
 const ACCOUNT_PURGE_MS = 10 * 60_000;
-/** Browser origins allowed to open a WebSocket. Clients without Origin (native) are allowed. */
-const ALLOWED_ORIGINS = new Set(
-  (process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost")
-    .split(",")
-    .map((o) => o.trim())
-    .filter(Boolean),
+/**
+ * Browser origins allowed to open a WebSocket and to call the HTTP API
+ * cross-origin (CORS, see src/server/cors.ts). Clients without Origin
+ * (native) are allowed.
+ */
+const ALLOWED_ORIGINS = parseOrigins(
+  process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost",
 );
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS ?? 2000);
 const MAX_CONNECTIONS_PER_IP = Number(process.env.MAX_CONNECTIONS_PER_IP ?? 8);
@@ -142,6 +144,9 @@ const api = createApi({
   },
 });
 
+/** CORS for the HTTP API: allowlist only, no credentials, preflights limited per IP. */
+const cors = createCors({ allowedOrigins: ALLOWED_ORIGINS });
+
 /** Client address (proxy-aware per TRUST_PROXY); not yet grouped for limits. */
 function clientIp(req: IncomingMessage): string {
   return clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUST_PROXY_HOPS);
@@ -195,11 +200,16 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
 }
 
 /** Read a request body, aborting with 413 as soon as `limit` bytes are exceeded. */
-function readBody(req: IncomingMessage, res: ServerResponse, limit: number): Promise<string | null> {
+function readBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  limit: number,
+  extra: Record<string, string> = {},
+): Promise<string | null> {
   return new Promise((resolve) => {
     const declared = Number(req.headers["content-length"] ?? NaN);
     if (Number.isFinite(declared) && declared > limit) {
-      send(res, 413, { ok: false, reason: "payload_too_large" }, { connection: "close" });
+      send(res, 413, { ok: false, reason: "payload_too_large" }, { ...extra, connection: "close" });
       req.destroy();
       resolve(null);
       return;
@@ -214,14 +224,14 @@ function readBody(req: IncomingMessage, res: ServerResponse, limit: number): Pro
       resolve(v);
     };
     const timer = setTimeout(() => {
-      send(res, 408, { ok: false, reason: "timeout" }, { connection: "close" });
+      send(res, 408, { ok: false, reason: "timeout" }, { ...extra, connection: "close" });
       req.destroy();
       finish(null);
     }, BODY_TIMEOUT_MS);
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > limit) {
-        send(res, 413, { ok: false, reason: "payload_too_large" }, { connection: "close" });
+        send(res, 413, { ok: false, reason: "payload_too_large" }, { ...extra, connection: "close" });
         req.destroy();
         finish(null);
         return;
@@ -233,24 +243,40 @@ function readBody(req: IncomingMessage, res: ServerResponse, limit: number): Pro
   });
 }
 
+const header = (v: string | string[] | undefined): string | undefined => (Array.isArray(v) ? v.join(", ") : v);
+
 const http = createServer((req, res) => {
+  let corsHeaders: Record<string, string> = {};
   void (async () => {
     const method = req.method ?? "GET";
     const path = (req.url ?? "/").split("?")[0];
+    const ip = clientIp(req);
+    const c = cors({
+      method,
+      origin: header(req.headers.origin),
+      requestMethod: header(req.headers["access-control-request-method"]),
+      requestHeaders: header(req.headers["access-control-request-headers"]),
+      ip,
+    });
+    if (c.kind === "preflight") {
+      send(res, c.status, undefined, c.headers);
+      return;
+    }
+    corsHeaders = c.headers;
     const limit = bodyLimitFor(method, path);
     let body = "";
     if (limit > 0) {
-      const read = await readBody(req, res, limit);
+      const read = await readBody(req, res, limit, corsHeaders);
       if (read === null) return;
       body = read;
     }
     const headers: Record<string, string | undefined> = {};
-    for (const [k, v] of Object.entries(req.headers)) headers[k] = Array.isArray(v) ? v.join(", ") : v;
-    const out = await api({ method, path, headers, body, ip: clientIp(req) });
-    send(res, out.status, out.body, out.headers);
+    for (const [k, v] of Object.entries(req.headers)) headers[k] = header(v);
+    const out = await api({ method, path, headers, body, ip });
+    send(res, out.status, out.body, { ...out.headers, ...corsHeaders });
   })().catch((e) => {
     console.error("[http] request failed", e);
-    send(res, 500, { ok: false, reason: "internal_error" });
+    send(res, 500, { ok: false, reason: "internal_error" }, corsHeaders);
   });
 });
 http.requestTimeout = 30_000;
