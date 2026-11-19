@@ -1,7 +1,7 @@
 import type { Database } from "./db";
 import { emailKey, login, loginEmailKey, registerAccount, setAccountPassword, validPassword, type Hasher } from "./accountService";
 import { consumeAccountToken, issueAccountToken } from "./accountTokens";
-import { accountLink, alreadyRegisteredMail, resetMail, verifyMail, type MailMessage, type Mailer } from "./accountMail";
+import { accountLink, alreadyRegisteredMail, pickMailLocale, resetMail, verifyMail, type MailMessage, type Mailer } from "./accountMail";
 import {
   authenticate,
   bearerToken,
@@ -229,12 +229,16 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
       if (rl) return rl;
       const b = parseJson(req.body);
       if (!b) return json(400, { ok: false, reason: "bad_request" });
+      // Language of the account e-mails: the client's choice ("locale"),
+      // else Accept-Language, else English. Stored with the account.
+      const locale = pickMailLocale(b.locale, req.headers["accept-language"]);
       const out = await registerAccount(deps.db, deps.hasher, {
         id: deps.newId(),
         email: b.email,
         username: b.username,
         password: b.password,
         createdAt: now(),
+        locale,
       });
       if (out.ok) {
         // Same answer for new and known addresses; the e-mail goes out later.
@@ -242,7 +246,7 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         background(async () => {
           if (created && accountId) {
             const token = await issueAccountToken(deps.db, deps.tokens, accountId, "verify", now());
-            await mail(verifyMail(email, accountLink(deps.accountLinkBase, "verify", token)));
+            await mail(verifyMail(email, accountLink(deps.accountLinkBase, "verify", token), locale));
           } else {
             // Known address: no new link (a stranger must not be able to make
             // the owner confirm the stranger's password), only a hint to reset.
@@ -251,7 +255,9 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
             // registers now (R5-L1). The reset link confirms the address.
             const existing = await deps.db.getAccountByEmail(email);
             if (existing && existing.emailVerifiedAt == null) await deps.db.deleteAccountTokens(existing.id, "verify");
-            if (limiter.registeredHintPerAddress.hit(email)) await mail(alreadyRegisteredMail(email, deps.accountLinkBase));
+            // In the owner's language, not the requester's.
+            const ownerLocale = pickMailLocale(existing?.locale, req.headers["accept-language"]);
+            if (limiter.registeredHintPerAddress.hit(email)) await mail(alreadyRegisteredMail(email, deps.accountLinkBase, ownerLocale));
             else log("[mail] already-registered hint skipped (limit per address)");
           }
         });
@@ -292,7 +298,8 @@ export function createApi(deps: ApiDeps): (req: ApiRequest) => Promise<ApiRespon
         const account = await deps.db.getAccountByEmail(email);
         if (!account) return;
         const token = await issueAccountToken(deps.db, deps.tokens, account.id, "reset", now());
-        await mail(resetMail(account.email, accountLink(deps.accountLinkBase, "reset", token)));
+        const locale = pickMailLocale(account.locale, req.headers["accept-language"]);
+        await mail(resetMail(account.email, accountLink(deps.accountLinkBase, "reset", token), locale));
       });
       return json(202, { ok: true });
     }

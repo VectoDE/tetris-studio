@@ -37,8 +37,8 @@ export class MysqlDatabase implements Database {
 
   async createAccount(a: Account): Promise<void> {
     await this.pool.execute(
-      "INSERT INTO accounts (id, email, username, password_hash, created_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)",
-      [a.id, a.email, a.username, a.passwordHash, a.createdAt, a.emailVerifiedAt ?? null],
+      "INSERT INTO accounts (id, email, username, password_hash, created_at, email_verified_at, locale) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      [a.id, a.email, a.username, a.passwordHash, a.createdAt, a.emailVerifiedAt ?? null, a.locale ?? null],
     );
   }
 
@@ -458,6 +458,7 @@ export class MysqlDatabase implements Database {
       createdAt: Number(r.created_at),
       deviceGeneration: Number(r.device_generation ?? 0),
       emailVerifiedAt: r.email_verified_at == null ? null : Number(r.email_verified_at),
+      locale: r.locale ?? null,
     };
   }
 }

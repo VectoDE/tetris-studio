@@ -953,6 +953,29 @@ describe("httpApi: e-mail confirmation and password reset (#18)", () => {
     expect(mails.length).toBe(before);
   });
 
+  it("sends account e-mails in the account's language: client choice, else Accept-Language, else English", async () => {
+    const { call, raw, mails, settle } = setup({}, { autoVerify: false });
+    const reg = (email: string, username: string, headers: Record<string, string>, extra: Record<string, unknown> = {}) =>
+      raw({ method: "POST", path: "/auth/register", headers, body: JSON.stringify({ email, username, password: "supersecret", ...extra }) });
+    await reg("de@b.com", "berta", { "accept-language": "de-DE,de;q=0.9,en;q=0.5" });
+    await reg("en@b.com", "emil", { "accept-language": "fr-FR" });
+    await reg("pick@b.com", "pia", { "accept-language": "en-US" }, { locale: "de" });
+    await settle();
+    expect(mails.map((m) => [m.to, m.subject]).sort()).toEqual([
+      ["de@b.com", "Bestätige dein Tetris-Studio-Konto"],
+      ["en@b.com", "Confirm your Tetris Studio account"],
+      ["pick@b.com", "Bestätige dein Tetris-Studio-Konto"],
+    ]);
+    for (const m of mails) expect(m.html).toContain(tokenFromMail(m));
+    // Reset and the "already registered" hint follow the stored language,
+    // not the language of whoever sends the request.
+    await call({ method: "POST", path: "/auth/reset-request", ip: "5.6.7.8", headers: { "accept-language": "en" }, body: JSON.stringify({ email: "de@b.com" }) });
+    await settle();
+    await reg("de@b.com", "mallory", { "accept-language": "en" });
+    await settle();
+    expect(mails.slice(3).map((m) => m.subject)).toEqual(["Passwort für Tetris Studio zurücksetzen", "Dein Tetris-Studio-Konto"]);
+  });
+
   it("a failing mail server does not change the answer", async () => {
     const logs: string[] = [];
     const tasks: Promise<void>[] = [];

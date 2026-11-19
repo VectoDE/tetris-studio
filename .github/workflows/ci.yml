@@ -145,6 +145,11 @@ jobs:
           test "$(q "SELECT email_verified_at IS NULL FROM accounts WHERE id = 'new-1'")" = 1
           test "$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'tetris' AND table_name = 'account_tokens'")" = 1
           q "SHOW INDEX FROM accounts WHERE Key_name = 'idx_accounts_unverified'" | grep idx_accounts_unverified >/dev/null
+          # 006 (#18): language of the account e-mails, applied twice.
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/006-account-locale.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/006-account-locale.sql
+          test "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'tetris' AND table_name = 'accounts' AND column_name = 'locale'")" = 1
+          test "$(q "SELECT locale IS NULL FROM accounts WHERE id = 'legacy-1'")" = 1
           # The current schema.sql and the migrated database end up alike.
           q "SHOW CREATE TABLE account_tokens\G" | grep -F "fk_account_tokens_account" >/dev/null
           docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW FULL COLUMNS FROM accounts LIKE 'email'" | grep -w utf8mb4_bin >/dev/null

@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS accounts (
   -- confirmation existed (migration 005). The gateway always inserts NULL
   -- explicitly for a new account; the default only covers older writers.
   email_verified_at BIGINT  NULL DEFAULT 0,
+  -- Language of the account e-mails ("en", "de"), taken at registration.
+  locale            VARCHAR(8) NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_accounts_email (email),
   UNIQUE KEY uq_accounts_username (username),

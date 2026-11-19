@@ -131,7 +131,7 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `SMTP_PORT` / `SMTP_SECURE` | `587` / `true` on port 465 | 587: STARTTLS is required; 465: implicit TLS. Certificates are always checked, TLS 1.2 minimum. |
 | `SMTP_USER` / `SMTP_PASS` | unset | SMTP login, both or neither. Secret store only. |
 | `MAIL_FROM` | unset | Sender, `Name <address>` or `address`. Required with SMTP. |
-| `ACCOUNT_LINK_BASE` | `http://localhost:5173` outside production | Base URL of the web client for the links in account e-mails; `https` and required in production, no query or fragment. |
+| `ACCOUNT_LINK_BASE` | `http://localhost:5173` outside production (the Vite dev server) | Public URL of the web client, e.g. `https://play.example.com`; the e-mails link to `<base>/account/verify`, `/account/reset` and `/account/forgot`. `https` and required in production (no default there, so a wrong host can never end up in e-mails), no query or fragment; a path prefix such as `https://example.com/tetris` is allowed. |
 | `TURNSTILE_SECRET_KEY` | unset (no challenge) | Cloudflare Turnstile secret key for the human check on throttled logins (free plan is enough). Server-side only, keep it in the secret store. Without it the server warns in production, see "Abuse limits". |
 | `TURNSTILE_SITE_KEY` | unset | Public Turnstile site key. The server returns it with `challenge: "required"` so the client can render the widget (action `login`). |
 | `TURNSTILE_EXPECTED_HOSTNAME` | unset (not checked) | Optional: only accept Turnstile tokens issued for this hostname. |
@@ -170,6 +170,7 @@ mysql -u <admin> -p tetris < src/server/migrations/002-device-token-generation.s
 mysql -u <admin> -p tetris < src/server/migrations/003-email-binary-collation.sql
 mysql -u <admin> -p tetris < src/server/migrations/004-telemetry-retention-index.sql
 mysql -u <admin> -p tetris < src/server/migrations/005-email-verification.sql
+mysql -u <admin> -p tetris < src/server/migrations/006-account-locale.sql
 ```
 
 Migration 005 takes accounts that exist before it over as confirmed (value
@@ -177,7 +178,9 @@ Migration 005 takes accounts that exist before it over as confirmed (value
 adds the column, so an interrupted run cannot leave old accounts unconfirmed
 (they would be purged). It checks every step first, so running it twice is
 harmless; the second run never confirms accounts registered in between.
-Run it before the new gateway starts.
+Run it before the new gateway starts. Migration 006 adds the language of the
+account e-mails; existing accounts keep `NULL` and get e-mails in the
+language of the request.
 
 ## Operations runbook
 

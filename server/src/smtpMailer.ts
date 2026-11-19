@@ -27,7 +27,7 @@ export function createSmtpMailer(cfg: SmtpConfig): Mailer {
   return {
     async send(m) {
       // Address object, not a string: no address-list parsing of the recipient (R5-L2).
-      await transport.sendMail({ from: cfg.from, to: { name: "", address: m.to }, subject: m.subject, text: m.text });
+      await transport.sendMail({ from: cfg.from, to: { name: "", address: m.to }, subject: m.subject, text: m.text, html: m.html });
     },
   };
 }

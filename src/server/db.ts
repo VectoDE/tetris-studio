@@ -24,6 +24,8 @@ export interface Account {
    * 24 h after registration (see accountTokens.ts).
    */
   emailVerifiedAt?: number | null;
+  /** Language of the account e-mails ("en", "de"); null or missing: from the request. */
+  locale?: string | null;
 }
 
 export type AccountTokenPurpose = "verify" | "reset";

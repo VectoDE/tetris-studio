@@ -13,6 +13,7 @@ records checked by someone qualified (data protection officer or lawyer).
 | Username (public display name) | `accounts.username`, `profiles.display_name` | Shown in matches and leaderboards | With the account |
 | Password hash (scrypt, never the password) | `accounts.password_hash` | Sign-in | With the account. Replaced on reset |
 | Registration and confirmation time | `accounts.created_at`, `accounts.email_verified_at` | Deleting unconfirmed accounts, proof of confirmation | With the account |
+| Language of the account e-mails (`en` or `de`) | `accounts.locale` | Sending account e-mails in the user's language; taken from the client's choice or the browser's `Accept-Language` at registration | With the account |
 | Device-token generation (a counter) | `accounts.device_generation` | "Sign out everywhere", invalidating device tokens after a reset | With the account |
 | Session: SHA-256 of the bearer token, account, created and expiry time | `sessions` | Staying signed in | After 7 days at the latest (purged hourly), on sign-out, on reset |
 | One-time token: SHA-256 of the token, account, purpose (`verify`/`reset`), created and expiry time | `account_tokens` | Confirmation link (24 h) and reset link (30 min) | On use, when a newer token of the same purpose is issued, after expiry (purged every 10 minutes), with the account |

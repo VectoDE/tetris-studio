@@ -15,6 +15,8 @@ export interface RegisterInput {
   password: unknown;
   /** Registration time (epoch ms); defaults to now. */
   createdAt?: number;
+  /** Language of the account e-mails, already validated by the caller. */
+  locale?: string | null;
 }
 
 /**
@@ -113,7 +115,7 @@ export async function registerAccount(db: Database, hasher: Hasher, input: Regis
   if (await db.getAccountByEmail(email)) return known;
   try {
     // Unconfirmed until the owner opens the link (no login before that).
-    await db.createAccount({ id: input.id, email, username, passwordHash, createdAt: input.createdAt ?? Date.now(), emailVerifiedAt: null });
+    await db.createAccount({ id: input.id, email, username, passwordHash, createdAt: input.createdAt ?? Date.now(), emailVerifiedAt: null, locale: input.locale ?? null });
   } catch {
     // The e-mail was checked above, so a unique-key clash here is the username
     // (or a concurrent registration of the same e-mail, which stays silent).
