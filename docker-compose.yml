@@ -34,6 +34,14 @@ services:
       DEVICE_TOKEN_SECRET: ${DEVICE_TOKEN_SECRET:-}
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_EXPECTED_HOSTNAME: ${TURNSTILE_EXPECTED_HOSTNAME:-}
+      # The gateway is published on 127.0.0.1 only, so a reverse proxy on the
+      # host (TLS) sits in front: 1 hop. Without it every client would count as
+      # the proxy's address and the per-IP limits would act globally (R6-M1).
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Web client origin(s) for WebSocket and CORS, e.g. https://play.example.
+      # Unset in production: only the desktop app may connect (with a warning).
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       # Account e-mails (#18). The gateway refuses to start without SMTP_HOST.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

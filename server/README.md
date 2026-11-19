@@ -146,7 +146,7 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | --- | --- | --- |
 | `PORT` | `8080` | HTTP + WebSocket port |
 | `DATABASE_URL` | unset (in-memory) | `mysql://user:pass@host:3306/tetris`; required when `NODE_ENV=production` |
-| `ALLOWED_ORIGINS` | localhost dev server + Tauri origins | Comma-separated browser origins allowed to open a WebSocket and to call the HTTP API cross-origin (CORS, see "Security model"). Must contain the origin of the web client. |
+| `ALLOWED_ORIGINS` | development: localhost dev server + Tauri origins; production: Tauri origins only, with a start-up warning | Comma-separated browser origins allowed to open a WebSocket and to call the HTTP API cross-origin (CORS, see "Security model"). Must contain the origin of the web client. |
 | `DEVICE_TOKEN_SECRET` | random per process | Secret (at least 32 characters) for device tokens of the login limits. Without it devices count as unknown again after every restart. Keep it in the secret store, never in the repository. |
 | `SMTP_HOST` | unset (development: e-mails go to the log) | SMTP server for the account e-mails. Required with `NODE_ENV=production`; without it the gateway does not start. |
 | `SMTP_PORT` / `SMTP_SECURE` | `587` / `true` on port 465 | 587: STARTTLS is required; 465: implicit TLS. Certificates are always checked, TLS 1.2 minimum. |
@@ -156,7 +156,7 @@ Authoritative WebSocket gateway + MySQL persistence for online versus play.
 | `TURNSTILE_SECRET_KEY` | unset (no challenge) | Cloudflare Turnstile secret key for the human check on throttled logins (free plan is enough). Server-side only, keep it in the secret store. Without it the server warns in production, see "Abuse limits". |
 | `TURNSTILE_SITE_KEY` | unset | Public Turnstile site key. The server returns it with `challenge: "required"` so the client can render the widget (action `login`). |
 | `TURNSTILE_EXPECTED_HOSTNAME` | unset (not checked) | Optional: only accept Turnstile tokens issued for this hostname. |
-| `TRUST_PROXY` | unset (`0`) | Number of reverse-proxy hops in front of the gateway that append to `X-Forwarded-For`. `0`: the header is ignored and the socket address is used. `1`: one proxy (nginx, Caddy, a load balancer); the rightmost entry is the client. `2`: e.g. CDN in front of a load balancer; the second entry from the right is the client. Set it exactly to the number of proxies you run: too high lets clients spoof their address via the header, too low makes all clients share the proxy's address. |
+| `TRUST_PROXY` | unset (`0`); `1` in `docker-compose.yml`, which publishes the gateway on 127.0.0.1 behind a host proxy | Number of reverse-proxy hops in front of the gateway that append to `X-Forwarded-For`. `0`: the header is ignored and the socket address is used. `1`: one proxy (nginx, Caddy, a load balancer); the rightmost entry is the client. `2`: e.g. CDN in front of a load balancer; the second entry from the right is the client. Set it exactly to the number of proxies you run: too high lets clients spoof their address via the header, too low makes all clients share the proxy's address. |
 | `MAX_CONNECTIONS` / `MAX_CONNECTIONS_PER_IP` | `2000` / `8` | WebSocket connection caps |
 | `METRICS_HOST` / `METRICS_PORT` | `127.0.0.1` / `9464` | Internal Prometheus endpoint |
 

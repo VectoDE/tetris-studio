@@ -10,7 +10,8 @@ import { authenticateSession, purgeExpiredSessions, type TokenCrypto } from "../
 import { bodyLimitFor, createApi } from "../../src/server/httpApi";
 import { KeyedTokenBucket, TokenBucket } from "../../src/server/rateLimit";
 import { clientAddress, parseTrustProxy, rateLimitKey } from "../../src/server/clientAddress";
-import { createCors, parseOrigins } from "../../src/server/cors";
+import { createCors } from "../../src/server/cors";
+import { allowedOriginsFromEnv, createProxyHint } from "../../src/server/originsConfig";
 import { createGameMetrics } from "../../src/telemetry/metrics";
 import { purgeOldTelemetry } from "../../src/server/telemetryService";
 import { challengeConfigFromEnv } from "../../src/server/turnstile";
@@ -36,9 +37,10 @@ const ACCOUNT_PURGE_MS = 10 * 60_000;
  * cross-origin (CORS, see src/server/cors.ts). Clients without Origin
  * (native) are allowed.
  */
-const ALLOWED_ORIGINS = parseOrigins(
-  process.env.ALLOWED_ORIGINS ?? "http://localhost:5173,tauri://localhost,http://tauri.localhost,https://tauri.localhost",
-);
+const originsConfig = allowedOriginsFromEnv(process.env);
+if (originsConfig.warning) console.warn(originsConfig.warning);
+const ALLOWED_ORIGINS = originsConfig.origins;
+const proxyHint = createProxyHint(process.env.NODE_ENV === "production", TRUST_PROXY_HOPS);
 const MAX_CONNECTIONS = Number(process.env.MAX_CONNECTIONS ?? 2000);
 const MAX_CONNECTIONS_PER_IP = Number(process.env.MAX_CONNECTIONS_PER_IP ?? 8);
 const HELLO_TIMEOUT_MS = 10_000;
@@ -149,6 +151,8 @@ const cors = createCors({ allowedOrigins: ALLOWED_ORIGINS });
 
 /** Client address (proxy-aware per TRUST_PROXY); not yet grouped for limits. */
 function clientIp(req: IncomingMessage): string {
+  const hint = proxyHint(req.headers["x-forwarded-for"]);
+  if (hint) console.warn(hint);
   return clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUST_PROXY_HOPS);
 }
 
