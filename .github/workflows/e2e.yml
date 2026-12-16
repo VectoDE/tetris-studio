@@ -1,0 +1,95 @@
+name: E2E
+
+# End-to-end tests of the account pages (issue #18): the gateway image from
+# server/Dockerfile against MySQL with src/server/schema.sql, the production
+# web build served by `vite preview`, Playwright (Chromium) with axe.
+# GitHub-hosted runners only, read-only token, no secrets.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: e2e-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  account-pages:
+    name: Account pages (Playwright, axe)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      MYSQL_IMAGE: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+      # Client origin (vite preview) and gateway address, both loopback only.
+      CLIENT_ORIGIN: http://127.0.0.1:4173
+      GATEWAY_URL: ws://127.0.0.1:8080
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "npm"
+      - run: npm ci --ignore-scripts
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Build gateway image
+        run: docker build -f server/Dockerfile -t tetris-gateway:e2e .
+      - name: Start MySQL (schema.sql) and the gateway
+        run: |
+          set -euo pipefail
+          pw="$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          docker network create tetris-e2e
+          docker run -d --name mysql --network tetris-e2e -e MYSQL_ROOT_PASSWORD="$pw" -e MYSQL_DATABASE=tetris -e MYSQL_USER=tetris -e MYSQL_PASSWORD="$pw" -v "$PWD/src/server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" "$MYSQL_IMAGE"
+          ready=0
+          for _ in $(seq 1 90); do
+            if docker exec -e MYSQL_PWD="$pw" mysql mysql -utetris -h127.0.0.1 tetris -e 'SELECT 1 FROM accounts LIMIT 1' >/dev/null 2>&1; then ready=1; break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then docker logs mysql | tail -50; exit 1; fi
+          # Development mode without SMTP_HOST: account e-mails, links
+          # included, go to the gateway log, where the tests read them.
+          docker run -d --name gateway --network tetris-e2e -p 127.0.0.1:8080:8080 \
+            -e NODE_ENV=development \
+            -e DATABASE_URL="mysql://tetris:$pw@mysql:3306/tetris" \
+            -e ACCOUNT_LINK_BASE="$CLIENT_ORIGIN" \
+            -e ALLOWED_ORIGINS="$CLIENT_ORIGIN" \
+            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+            tetris-gateway:e2e
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/health
+          # CORS: the client origin gets exactly its origin back, others nothing.
+          headers="$(curl -sS -o /dev/null -D - -X OPTIONS -H "Origin: $CLIENT_ORIGIN" -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: content-type' http://127.0.0.1:8080/auth/login)"
+          grep -i "^access-control-allow-origin: $CLIENT_ORIGIN" <<<"$headers" >/dev/null
+          headers="$(curl -sS -o /dev/null -D - -X OPTIONS -H 'Origin: https://evil.example' -H 'Access-Control-Request-Method: POST' http://127.0.0.1:8080/auth/login)"
+          if grep -i '^access-control-allow-origin' <<<"$headers"; then echo "unknown origin got CORS headers"; exit 1; fi
+      - name: Build the web client against the gateway
+        run: npm run build
+      - name: Playwright (account flows, keyboard, Turnstile fallback, axe)
+        env:
+          E2E_GATEWAY_CONTAINER: gateway
+        run: npx playwright test
+      - name: Gateway log (tokens redacted)
+        if: always()
+        run: docker logs gateway 2>&1 | sed -E 's/token=[0-9a-f]{64}/token=<redacted>/g' | tail -200 || true
+      - name: Upload report and traces
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: warn
+          retention-days: 14

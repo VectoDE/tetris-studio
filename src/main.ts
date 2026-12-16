@@ -1,10 +1,12 @@
 import "./styles.css";
+import { setupPwa } from "./pwa";
 import { InputController } from "./input/input";
 import { ModeController, MODES, formatTime, type ModeId } from "./modes/modes";
 import { Renderer } from "./render/renderer";
 import { THEMES, themeById, type Theme } from "./render/theme";
 import { randomSeed } from "./engine/rng";
 import { getHighscores, recordResult } from "./storage/highscores";
+import { accountMenuLabel, setupAccount } from "./account";
 
 function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -15,6 +17,7 @@ function el<T extends HTMLElement>(id: string): T {
 const screens = {
   menu: el<HTMLElement>("menu"),
   game: el<HTMLElement>("game"),
+  account: el<HTMLElement>("account"),
 };
 
 const boardCanvas = el<HTMLCanvasElement>("board-canvas");
@@ -29,10 +32,29 @@ let controller: ModeController | null = null;
 let lastTime = 0;
 let rafId = 0;
 
+/* ---------------- Account pages (/account/*) ---------------- */
+const account = setupAccount({
+  root: el<HTMLElement>("account-root"),
+  base: import.meta.env.BASE_URL,
+  apiBase: __API_BASE__,
+  onShow: () => {
+    cancelAnimationFrame(rafId);
+    controller = null;
+    showScreen("account");
+  },
+  onLeave: () => {
+    refreshMenuScores();
+    showScreen("menu");
+    el<HTMLButtonElement>("account-btn").focus();
+  },
+});
+
 const input = new InputController({
   getGame: () => (controller && controller.game.status === "playing" ? controller.game : null),
   onPause: togglePause,
   onRestart: () => startRun(),
+  // Typing and buttons on the account pages keep their normal keys.
+  isEnabled: () => !account.isActive(),
 });
 input.attach();
 
@@ -74,17 +96,21 @@ function buildThemeButtons(): void {
 function refreshMenuScores(): void {
   const list = el<HTMLElement>("menu-scores");
   const scores = getHighscores(selectedMode);
-  list.innerHTML = "";
+  list.replaceChildren();
   if (scores.length === 0) {
-    list.innerHTML = "<li>No results yet — be the first!</li>";
+    const empty = document.createElement("li");
+    empty.textContent = "No results yet — be the first!";
+    list.appendChild(empty);
     return;
   }
+  // Built with textContent: highscores come from localStorage and are not trusted markup.
   scores.forEach((s) => {
     const li = document.createElement("li");
-    li.innerHTML =
-      selectedMode === "sprint"
-        ? `<b>${formatTime(s.timeMs)}</b> — ${s.lines} lines`
-        : `<b>${s.score.toLocaleString()}</b> — ${s.lines} lines, lvl ${s.level}`;
+    const value = document.createElement("b");
+    value.textContent = selectedMode === "sprint" ? formatTime(Number(s.timeMs)) : Number(s.score).toLocaleString();
+    const detail =
+      selectedMode === "sprint" ? ` — ${Number(s.lines)} lines` : ` — ${Number(s.lines)} lines, lvl ${Number(s.level)}`;
+    li.append(value, document.createTextNode(detail));
     list.appendChild(li);
   });
 }
@@ -212,8 +238,13 @@ el<HTMLButtonElement>("resume-btn").addEventListener("click", togglePause);
 el<HTMLButtonElement>("quit-btn").addEventListener("click", quitToMenu);
 el<HTMLButtonElement>("again-btn").addEventListener("click", startRun);
 el<HTMLButtonElement>("menu-btn").addEventListener("click", quitToMenu);
+const accountBtn = el<HTMLButtonElement>("account-btn");
+accountBtn.textContent = accountMenuLabel(account.locale);
+accountBtn.addEventListener("click", () => account.open("login"));
 
 buildModeButtons();
 buildThemeButtons();
 refreshMenuScores();
-showScreen("menu");
+if (!account.route()) showScreen("menu");
+
+setupPwa();

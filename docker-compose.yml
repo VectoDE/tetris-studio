@@ -1,0 +1,96 @@
+# Local multiplayer stack: MySQL (persistence), gateway, Prometheus, Grafana.
+# Credentials come from .env (see .env.example); compose refuses to start
+# without them. Only the gateway and the dashboards are published, and only
+# on 127.0.0.1. MySQL and the gateway's metrics port stay on the internal
+# network.
+services:
+  mysql:
+    # Pinned by digest (multi-arch index); Dependabot (docker-compose) proposes updates.
+    image: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: tetris
+      MYSQL_USER: ${MYSQL_USER:-tetris}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./src/server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      # Reads the password from the container environment, not from this file,
+      # and hands it over as MYSQL_PWD so it never shows up in the process list.
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_ROOT_PASSWORD\" mysqladmin ping -h 127.0.0.1 -u root --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  gateway:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: 8080
+      DATABASE_URL: mysql://${MYSQL_USER:-tetris}:${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}@mysql:3306/tetris
+      DEVICE_TOKEN_SECRET: ${DEVICE_TOKEN_SECRET:-}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
+      TURNSTILE_EXPECTED_HOSTNAME: ${TURNSTILE_EXPECTED_HOSTNAME:-}
+      # The gateway is published on 127.0.0.1 only, so a reverse proxy on the
+      # host (TLS) sits in front: 1 hop. Without it every client would count as
+      # the proxy's address and the per-IP limits would act globally (R6-M1).
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # Web client origin(s) for WebSocket and CORS, e.g. https://play.example.
+      # Unset in production: only the desktop app may connect (with a warning).
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+      # Account e-mails (#18). The gateway refuses to start without SMTP_HOST.
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      ACCOUNT_LINK_BASE: ${ACCOUNT_LINK_BASE:-}
+      # Metrics listen on the internal network only (port not published).
+      METRICS_HOST: 0.0.0.0
+      METRICS_PORT: 9464
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  prometheus:
+    # Pinned by digest (multi-arch index); Dependabot (docker-compose) proposes updates.
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      - gateway
+
+  grafana:
+    # Pinned by digest (multi-arch index); Dependabot (docker-compose) proposes updates.
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  mysql-data:
+  grafana-data:

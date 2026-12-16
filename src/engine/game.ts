@@ -8,6 +8,7 @@ import {
   rotateState,
 } from "./constants";
 import { Rng } from "./rng";
+import { MODERN_PHYSICS, type PhysicsProfile } from "./physics";
 import type { ActivePiece, Cell2, PieceType, Rotation } from "./types";
 
 export type GameStatus = "ready" | "playing" | "paused" | "gameover";
@@ -24,6 +25,8 @@ export interface GameConfig {
   startLevel: number;
   /** Soft-drop speed multiplier relative to current gravity. */
   softDropFactor: number;
+  /** Physics profile (gravity curve + which mechanics are enabled). */
+  physics: PhysicsProfile;
 }
 
 export const DEFAULT_CONFIG: GameConfig = {
@@ -33,6 +36,7 @@ export const DEFAULT_CONFIG: GameConfig = {
   maxLockResets: 15,
   startLevel: 1,
   softDropFactor: 20,
+  physics: MODERN_PHYSICS,
 };
 
 export interface LineClearEvent {
@@ -125,11 +129,9 @@ export class Game {
     }
   }
 
-  /** Gravity interval in ms based on the guideline level curve. */
+  /** Gravity interval in ms, delegated to the active physics profile. */
   gravityIntervalMs(): number {
-    const level = Math.max(1, this.stats.level);
-    const seconds = Math.pow(0.8 - (level - 1) * 0.007, level - 1);
-    return Math.max(1, seconds * 1000);
+    return this.config.physics.gravityMs(this.stats.level);
   }
 
   private isGrounded(): boolean {
@@ -171,6 +173,7 @@ export class Game {
 
   hardDrop(): void {
     if (!this.active || this.status !== "playing") return;
+    if (!this.config.physics.allowHardDrop) return;
     let cells = 0;
     while (this.tryMove(0, 1)) cells++;
     this.stats.score += cells * 2;
@@ -204,6 +207,7 @@ export class Game {
   }
 
   holdPiece(): boolean {
+    if (!this.config.physics.allowHold) return false;
     if (!this.active || !this.canHold || this.status !== "playing") return false;
     const current = this.active.type;
     if (this.hold === null) {
@@ -237,7 +241,7 @@ export class Game {
 
   /** Compute where the active piece would land (ghost piece). */
   ghost(): ActivePiece | null {
-    if (!this.active) return null;
+    if (!this.active || !this.config.physics.allowGhost) return null;
     let y = this.active.y;
     while (this.board.isValid({ ...this.active, y: y + 1 })) y++;
     return { ...this.active, y };

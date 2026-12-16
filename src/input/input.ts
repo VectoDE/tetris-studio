@@ -13,6 +13,17 @@ export interface InputHooks {
   getGame: () => Game | null;
   onPause: () => void;
   onRestart: () => void;
+  /**
+   * False while game keys must not be taken (e.g. on the account pages):
+   * the keys then keep their normal meaning (typing, Space on buttons).
+   */
+  isEnabled?: () => boolean;
+}
+
+/** Keys typed into a form control are never game input. */
+function isEditable(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
 type Dir = -1 | 0 | 1;
@@ -65,6 +76,7 @@ export class InputController {
   private onKeyDown = (e: KeyboardEvent): void => {
     const action = KEY_BINDINGS[e.code];
     if (!action) return;
+    if (this.hooks.isEnabled?.() === false || isEditable(e.target)) return;
     e.preventDefault();
     if (this.held.has(e.code)) return; // ignore OS auto-repeat
     this.held.add(e.code);
@@ -193,9 +205,17 @@ export class InputController {
       this.gamepadDasActive = false;
     }
 
+    // Only let the gamepad own soft drop while it is actually driving it, so a
+    // connected-but-idle pad doesn't cancel a keyboard-held soft drop (mirrors
+    // the gamepadDasActive guard above).
     const softDrop = pressed[13] || pad.axes[1] > 0.5;
-    if (game) game.softDropping = softDrop;
-    this.gamepadSoftDrop = softDrop;
+    if (softDrop) {
+      if (game) game.softDropping = true;
+      this.gamepadSoftDrop = true;
+    } else if (this.gamepadSoftDrop) {
+      if (game) game.softDropping = false;
+      this.gamepadSoftDrop = false;
+    }
     if (edge(0)) game?.rotate(1); // A
     if (edge(1)) game?.rotate(-1); // B
     if (edge(12)) game?.hardDrop(); // Dpad up

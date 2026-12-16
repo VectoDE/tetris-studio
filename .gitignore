@@ -4,3 +4,17 @@ dist
 .DS_Store
 .vite
 coverage
+dist-feed
+
+# Tauri
+src-tauri/target
+src-tauri/gen
+
+# Local secrets for docker compose
+.env
+.env.*
+!.env.example
+
+# Playwright (e2e)
+playwright-report
+test-results

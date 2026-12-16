@@ -1,18 +1,29 @@
 name: CI
 
-# Test gate: runs on every PR and on pushes to the long-lived branches.
+# Test gate for the single long-lived branch `main`: runs on every pull request
+# into main and on pushes to main. Only GitHub-hosted runners are used here, so
+# code from pull requests (including Dependabot and bot PRs) never executes on
+# the self-hosted runner pool.
 on:
   pull_request:
+    branches: [main]
   push:
-    branches: [main, testing, development]
+    branches: [main]
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
-    # Isolated runner pod on server Main (UplyTech ARC scale set vectode-tetris-studio).
-    runs-on: [self-hosted, vectode]
+    name: Lint, typecheck, test, build (web)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,8 +32,405 @@ jobs:
         with:
           node-version: "24"
           cache: "npm"
-      - run: npm ci
+      # Same as the release build: no install scripts (see release.yml).
+      - run: npm ci --ignore-scripts
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+
+  server:
+    name: Typecheck (multiplayer server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts
+        working-directory: server
+      - run: npm run typecheck
+        working-directory: server
+      - name: Bundle (esbuild, same as the Docker image)
+        run: npm run build
+        working-directory: server
+
+  docker:
+    name: Docker image build and start (smoke test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      MYSQL_IMAGE: mysql:8.4@sha256:a81d043930e51745522bd5c430961cf8286f0a23f0a9a2a6e0108f7ea71b0902
+      # Last schema before migration 001; used to test the migration while it
+      # is still reachable in the history (skipped otherwise).
+      LEGACY_SCHEMA_REV: 3422591
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build gateway image
+        run: docker build -f server/Dockerfile -t tetris-gateway:ci .
+      - name: Start MySQL with the current schema
+        run: |
+          set -euo pipefail
+          pw="$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          # Shared with the next steps via a runner-local file (not the job env).
+          printf '%s' "$pw" > "$RUNNER_TEMP/db-pw"
+          docker network create tetris-ci
+          docker run -d --name mysql --network tetris-ci -e MYSQL_ROOT_PASSWORD="$pw" -e MYSQL_DATABASE=tetris -e MYSQL_USER=tetris -e MYSQL_PASSWORD="$pw" -v "$PWD/src/server/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro" "$MYSQL_IMAGE"
+          for _ in $(seq 1 90); do
+            if docker exec -e MYSQL_PWD="$pw" mysql mysql -utetris -h127.0.0.1 tetris -e 'SELECT 1 FROM replays LIMIT 1' >/dev/null 2>&1; then
+              echo "MySQL ready"; exit 0
+            fi
+            sleep 2
+          done
+          docker logs mysql | tail -50
+          exit 1
+      - name: Compose healthcheck runs and keeps the password off the command line
+        run: |
+          set -euo pipefail
+          if grep -nE -- '--password|[[:space:]]-p[^[:space:]]' docker-compose.yml; then
+            echo "password passed as a command-line argument in docker-compose.yml"; exit 1
+          fi
+          cmd="$(yq -r '.services.mysql.healthcheck.test[1]' docker-compose.yml)"
+          case "$cmd" in MYSQL_PWD=*) ;; *) echo "healthcheck does not use MYSQL_PWD: $cmd"; exit 1 ;; esac
+          # Compose turns "$$" into "$"; the container already has MYSQL_ROOT_PASSWORD.
+          docker exec mysql sh -c "${cmd//\$\$/\$}"
+      - name: Migration 001 applies to the previous schema
+        run: |
+          set -euo pipefail
+          DB_PW="$(cat "$RUNNER_TEMP/db-pw")"
+          if ! git cat-file -e "$LEGACY_SCHEMA_REV:src/server/schema.sql" 2>/dev/null; then
+            echo "::notice::Legacy schema $LEGACY_SCHEMA_REV not in history, migration test skipped."
+            exit 0
+          fi
+          # Same database name as production (the scripts USE tetris), in a throw-away container.
+          docker run -d --name mysql-legacy --network tetris-ci -e MYSQL_ROOT_PASSWORD="$DB_PW" "$MYSQL_IMAGE"
+          for _ in $(seq 1 90); do
+            if docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 -e 'SELECT 1' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          git show "$LEGACY_SCHEMA_REV:src/server/schema.sql" | docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/001-replay-unique-ranked-guards.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/002-device-token-generation.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/003-email-binary-collation.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/004-telemetry-retention-index.sql
+          # 004 checks before it adds the index, so a second run must pass too.
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/004-telemetry-retention-index.sql
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW INDEX FROM telemetry WHERE Key_name = 'idx_telemetry_created'" | grep idx_telemetry_created >/dev/null
+          # 005 (#18): an account from before the migration counts as confirmed (0),
+          # in the same ALTER that adds the column (no separate UPDATE, R5-M3);
+          # a second run must not confirm accounts registered after the first.
+          q() { docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 -N -B tetris -e "$1"; }
+          q "INSERT INTO accounts (id, email, username, password_hash, created_at) VALUES ('legacy-1', 'legacy@example.com', 'legacy1', 'x', 1)"
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/005-email-verification.sql
+          test "$(q "SELECT email_verified_at FROM accounts WHERE id = 'legacy-1'")" = 0
+          # As the new gateway writes it: unconfirmed, NULL given explicitly.
+          q "INSERT INTO accounts (id, email, username, password_hash, created_at, email_verified_at) VALUES ('new-1', 'new@example.com', 'new1', 'x', 2, NULL)"
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/005-email-verification.sql
+          test "$(q "SELECT email_verified_at IS NULL FROM accounts WHERE id = 'new-1'")" = 1
+          test "$(q "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'tetris' AND table_name = 'account_tokens'")" = 1
+          q "SHOW INDEX FROM accounts WHERE Key_name = 'idx_accounts_unverified'" | grep idx_accounts_unverified >/dev/null
+          # 006 (#18): language of the account e-mails, applied twice.
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/006-account-locale.sql
+          docker exec -i -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 < src/server/migrations/006-account-locale.sql
+          test "$(q "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'tetris' AND table_name = 'accounts' AND column_name = 'locale'")" = 1
+          test "$(q "SELECT locale IS NULL FROM accounts WHERE id = 'legacy-1'")" = 1
+          # The current schema.sql and the migrated database end up alike.
+          q "SHOW CREATE TABLE account_tokens\G" | grep -F "fk_account_tokens_account" >/dev/null
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW FULL COLUMNS FROM accounts LIKE 'email'" | grep -w utf8mb4_bin >/dev/null
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW CREATE TABLE replays\G" | grep uq_replays_match_account >/dev/null
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM match_players LIKE 'input_digest'" | grep input_digest >/dev/null
+          docker exec -e MYSQL_PWD="$DB_PW" mysql-legacy mysql -uroot -h127.0.0.1 tetris -e "SHOW COLUMNS FROM accounts LIKE 'device_generation'" | grep device_generation >/dev/null
+          docker rm -f mysql-legacy >/dev/null
+      - name: Start the gateway and run an API smoke test
+        run: |
+          set -euo pipefail
+          DB_PW="$(cat "$RUNNER_TEMP/db-pw")"
+          # Production refuses to start without SMTP (#18).
+          set +e
+          out="$(docker run --rm -e DATABASE_URL="mysql://tetris:$DB_PW@mysql:3306/tetris" -e ACCOUNT_LINK_BASE=https://play.example --network tetris-ci tetris-gateway:ci 2>&1)"
+          rc=$?
+          set -e
+          if [ "$rc" = 0 ] || ! grep -F "SMTP_HOST must be set in production" <<<"$out" >/dev/null; then
+            echo "gateway started without SMTP (exit $rc)"; exit 1
+          fi
+          # smtp.invalid never resolves (RFC 2606): e-mails fail and are logged, the API answers stay the same.
+          docker run -d --name gateway --network tetris-ci -p 127.0.0.1:8080:8080 -e DATABASE_URL="mysql://tetris:$DB_PW@mysql:3306/tetris" -e SMTP_HOST=smtp.invalid -e MAIL_FROM=noreply@example.com -e ACCOUNT_LINK_BASE=https://play.example --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true tetris-gateway:ci
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/health; then ok=1; break; fi
+            sleep 1
+          done
+          if [ "$ok" != 1 ]; then docker logs gateway; exit 1; fi
+          base=http://127.0.0.1:8080
+          curl -fsS -X POST -d '{"email":"ci@example.com","username":"cismoke","password":"ci-smoke-password"}' "$base/auth/register"
+          # Not confirmed yet: right password, but no session.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login")" = 403
+          # Only the token hash is stored (64 hex characters); confirm like the link would.
+          # (The token is written right after the answer, so allow a moment.)
+          n=0
+          for _ in $(seq 1 20); do
+            n="$(docker exec -e MYSQL_PWD="$DB_PW" mysql mysql -utetris -h127.0.0.1 -N -B tetris -e "SELECT COUNT(*) FROM account_tokens WHERE purpose = 'verify' AND token_hash REGEXP '^[0-9a-f]{64}$'")"
+            if [ "$n" = 1 ]; then break; fi
+            sleep 0.5
+          done
+          test "$n" = 1
+          docker exec -e MYSQL_PWD="$DB_PW" mysql mysql -utetris -h127.0.0.1 tetris -e "UPDATE accounts SET email_verified_at = created_at WHERE email = 'ci@example.com'"
+          # Reset requests answer the same for known and unknown addresses.
+          known="$(curl -s -w ' %{http_code}' -X POST -d '{"email":"ci@example.com"}' "$base/auth/reset-request")"
+          unknown="$(curl -s -w ' %{http_code}' -X POST -d '{"email":"nobody@example.com"}' "$base/auth/reset-request")"
+          test "$known" = "$unknown"
+          test "$known" = '{"ok":true} 202'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d '{"token":"0000000000000000000000000000000000000000000000000000000000000000"}' "$base/auth/verify")" = 400
+          login="$(curl -fsS -X POST -d '{"email":"ci@example.com","password":"ci-smoke-password"}' "$base/auth/login")"
+          token="$(jq -r .token <<<"$login")"
+          device="$(jq -r .deviceToken <<<"$login")"
+          echo "::add-mask::$token"
+          echo "::add-mask::$device"
+          # Device token checked against the stored account (id + generation).
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "{\"email\":\"ci@example.com\",\"password\":\"ci-smoke-password\",\"deviceToken\":\"$device\"}" "$base/auth/login")" = 200
+          # Look-alike e-mails (accent, zero-width space) must not reach the same
+          # account in MySQL; otherwise each variant gets fresh per-account login limits.
+          for variant in 'cí@example.com' 'c​i@example.com'; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -X POST -d "{\"email\":\"$variant\",\"password\":\"ci-smoke-password\"}" "$base/auth/login")"
+            if [ "$code" != 401 ]; then echo "look-alike e-mail $variant logged in (HTTP $code)"; exit 1; fi
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/auth/logout-all")" = 204
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $token" "$base/save")" = 401
+          # Production image without Turnstile keys: starts, but says so (S-02).
+          docker logs gateway 2>&1 | grep -F "TURNSTILE_SECRET_KEY is not set" >/dev/null
+          # The failed sends were logged, without the token.
+          logged=0
+          for _ in $(seq 1 30); do
+            if docker logs gateway 2>&1 | grep -F "[mail] sending failed" >/dev/null; then logged=1; break; fi
+            sleep 1
+          done
+          test "$logged" = 1
+          if docker logs gateway 2>&1 | grep -E '#token=[0-9a-f]{64}'; then echo "token in the gateway log"; exit 1; fi
+          # Runs as the unprivileged user from the image.
+          test "$(docker exec gateway id -u)" = 1000
+          # No package manager in the runtime image (a failing docker exec aborts via errexit).
+          pm="$(docker exec gateway sh -c 'command -v npm npx corepack yarn yarnpkg pnpm pnpx || true')"
+          if [ -n "$pm" ]; then echo "package manager left in runtime image: $pm"; exit 1; fi
+          echo "smoke test passed"
+      - name: Gateway logs
+        if: always()
+        run: docker logs gateway 2>&1 | tail -100 || true
+
+  image-scan:
+    name: Container image scan (Trivy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # Official release binary, verified against this SHA-256 sum before use.
+      TRIVY_VERSION: "0.76.2"
+      TRIVY_SHA256: "bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Trivy (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -sSfL -o trivy.tgz "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
+          tar -xzf trivy.tgz -C bin trivy
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Build gateway image
+        run: docker build -f server/Dockerfile -t gateway:scan .
+      - name: Scan gateway image (fails on fixable HIGH/CRITICAL)
+        run: trivy image --no-progress --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 gateway:scan
+      - name: Scan docker-compose images (fails on fixable HIGH/CRITICAL)
+        run: |
+          set -euo pipefail
+          # Every digest-pinned image of the local stack (mysql, prometheus, grafana).
+          # Accepted upstream findings with expiry: .trivyignore.compose.yaml (issue #17).
+          mapfile -t images < <(sed -n 's/^[[:space:]]*image:[[:space:]]*\([^[:space:]]*\).*/\1/p' docker-compose.yml)
+          test "${#images[@]}" -gt 0
+          rc=0
+          for img in "${images[@]}"; do
+            echo "::group::$img"
+            trivy image --no-progress --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.compose.yaml --exit-code 1 "$img" || rc=1
+            echo "::endgroup::"
+          done
+          exit "$rc"
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: npm audit (web, incl. dev tooling)
+        run: npm audit --audit-level=high
+      - name: npm audit (server runtime)
+        working-directory: server
+        run: npm audit --omit=dev --audit-level=high
+
+  cargo-audit:
+    name: Rust dependency audit (osv-scanner, src-tauri/Cargo.lock)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # Official release binary, verified against this SHA-256 sum before use.
+      OSV_SCANNER_VERSION: "2.6.0"
+      OSV_SCANNER_SHA256: "ca69b3d3cd08f889a49dc0a383122f71cc528b83803671df5fd874d97485b108"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install osv-scanner (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -sSfL -o "$RUNNER_TEMP/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/bin/osv-scanner"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Scan Cargo.lock (fails on fixable HIGH/CRITICAL and fixable unrated advisories)
+        run: |
+          set -euo pipefail
+          # Exit code 1 only means "advisories found"; the gate below decides.
+          rc=0
+          osv-scanner scan -L src-tauri/Cargo.lock --format json > "$RUNNER_TEMP/osv.json" || rc=$?
+          if [ "$rc" -gt 1 ]; then echo "::error::osv-scanner failed (exit $rc)"; exit "$rc"; fi
+          osv-scanner scan -L src-tauri/Cargo.lock --format table || true
+          # Gate: an advisory group fails when a fixed version exists and its
+          # CVSS score is >= 7.0, or it has no score (RustSec unsoundness and
+          # certificate issues often carry none) and is not a plain
+          # "unmaintained" notice. Unfixable notices stay visible above.
+          blocking="$(jq -r '
+            [ .results[]?.packages[]? as $p
+              | $p.groups[]? as $g
+              | [ $p.vulnerabilities[]? | select(.id as $id | $g.ids | index($id)) ] as $vs
+              | select([ $vs[] | .affected[]?.ranges[]?.events[]? | has("fixed") ] | any)
+              | (($g.max_severity // "") | if . == "" then null else tonumber end) as $s
+              | select(if $s == null
+                       then ([ $vs[] | .summary // "" | test("unmaintained"; "i") ] | all | not)
+                       else $s >= 7 end)
+              | "\($p.package.name) \($p.package.version): \($g.ids | join(", ")) (severity \($s // "unrated"))"
+            ] | .[]' "$RUNNER_TEMP/osv.json")"
+          if [ -n "$blocking" ]; then
+            echo "::error::fixable HIGH/CRITICAL or unrated advisories in src-tauri/Cargo.lock"
+            echo "$blocking"
+            exit 1
+          fi
+          echo "no blocking advisories"
+
+  desktop-build:
+    name: Desktop launcher build (manual, ${{ matrix.os }})
+    # Full Tauri builds take long, so they run on demand only:
+    #   gh workflow run ci.yml --ref <branch>
+    # Same steps as release.yml (desktop-launcher), without uploading anything.
+    if: github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - run: npm ci --ignore-scripts
+      - name: Build launcher
+        env:
+          TAURI_ARGS: ${{ matrix.args }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra extra <<< "$TAURI_ARGS"
+          npx tauri build "${extra[@]}"
+      - name: Cargo.lock was used as committed
+        shell: bash
+        run: git diff --exit-code -- src-tauri/Cargo.lock
+
+  workflow-lint:
+    name: Lint workflows and Dockerfile (actionlint, zizmor, hadolint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      # Official release binaries, verified against these SHA-256 sums before use.
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+      ZIZMOR_VERSION: "1.32.0"
+      ZIZMOR_SHA256: "bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b"
+      HADOLINT_VERSION: "2.15.1"
+      HADOLINT_SHA256: "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install linters (pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          curl -sSfL -o actionlint.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tgz" | sha256sum -c -
+          tar -xzf actionlint.tgz -C bin actionlint
+          curl -sSfL -o zizmor.tgz "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${ZIZMOR_SHA256}  zizmor.tgz" | sha256sum -c -
+          tar -xzf zizmor.tgz -C bin
+          curl -sSfL -o bin/hadolint "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  bin/hadolint" | sha256sum -c -
+          chmod +x bin/*
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: actionlint
+        run: actionlint -color
+      - name: zizmor
+        run: zizmor --offline --format plain .github/workflows
+      - name: hadolint
+        run: hadolint server/Dockerfile

@@ -1,10 +1,13 @@
 export type PieceType = "I" | "J" | "L" | "O" | "S" | "T" | "Z";
 
+/** Marker for an indestructible-coloured garbage cell sent by an opponent. */
+export type GarbageCell = "G";
+
 /** Rotation state: 0 = spawn, 1 = clockwise (R), 2 = 180, 3 = counter-clockwise (L). */
 export type Rotation = 0 | 1 | 2 | 3;
 
-/** A cell occupied either by an empty value (null) or a piece type. */
-export type Cell = PieceType | null;
+/** A cell occupied either by an empty value (null), a piece type, or garbage. */
+export type Cell = PieceType | GarbageCell | null;
 
 /** [column, row] offset pair. */
 export type Cell2 = readonly [number, number];

@@ -1,0 +1,13 @@
+{
+  "_comment": "Reference list of Steam achievement API names. These must be created identically in the Steamworks dashboard (Stats & Achievements). They mirror src/platform/storeAchievements.ts (storeAchievementId(code, 'steam')).",
+  "achievements": [
+    { "apiName": "ACH_FIRST_GAME", "displayName": "First Drop", "description": "Play your first game" },
+    { "apiName": "ACH_FIRST_WIN", "displayName": "Victory", "description": "Win a multiplayer match" },
+    { "apiName": "ACH_LINES_1000", "displayName": "Line Cook", "description": "Clear 1,000 lines total" },
+    { "apiName": "ACH_SCORE_100K", "displayName": "High Roller", "description": "Score 100,000 in one game" },
+    { "apiName": "ACH_TETRIS_100", "displayName": "Four by Four", "description": "Clear 100 Tetrises" },
+    { "apiName": "ACH_TSPIN_50", "displayName": "Spin Doctor", "description": "Land 50 T-spins" },
+    { "apiName": "ACH_COMBO_10", "displayName": "Comboist", "description": "Reach a 10+ combo" },
+    { "apiName": "ACH_WINS_100", "displayName": "Centurion", "description": "Win 100 matches" }
+  ]
+}

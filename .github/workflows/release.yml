@@ -1,23 +1,49 @@
-name: Release (main)
+name: Release
 
-# Production pipeline. Runs when code reaches `main` (live / production).
-# Phase 1: builds and publishes the web app artifact.
-# Later phases (desktop launcher installers, Steam / Microsoft Store / Epic
-# publishing, auto-update feeds, achievements sync) are wired as gated jobs that
-# stay disabled until the corresponding repo variables + secrets are configured.
+# Releases are cut from `main` only, by pushing a tag `vX.Y.Z` that points at a
+# commit on main. There are no promotion branches.
+#
+# The desktop launcher and store jobs stay disabled until the matching
+# repository variables and secrets are configured (see docs/PUBLISHING.md).
+# Store uploads additionally run in the `store-publish` environment, which
+# should require a manual approval.
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+    tags: ["v*.*.*"]
 
-permissions:
-  contents: write
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  verify-tag:
+    name: Verify the tag points at main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tag commit must be on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
   web:
     name: Build web app
-    # Isolated runner pod on server Main (UplyTech ARC scale set vectode-tetris-studio).
-    runs-on: [self-hosted, vectode]
+    needs: verify-tag
+    # GitHub-hosted: a fresh VM per run, no access to the internal network and
+    # nothing left behind for the next job (no self-hosted runners at all).
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,37 +51,229 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-          cache: "npm"
-      - run: npm ci
-      - run: npm run build
+          # No dependency cache in release builds (cache poisoning).
+          package-manager-cache: false
+      # No install scripts: the only packages with one are fsevents (optional,
+      # macOS file watcher, unused by the build) and esbuild (postinstall only
+      # checks its platform binary, shipped as an optional dependency).
+      # Nothing needs a rebuild; tests and build below prove it.
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - name: Build (CSP connect-src includes the gateway from vars.GATEWAY_URL)
+        env:
+          GATEWAY_URL: ${{ vars.GATEWAY_URL }}
+          # Optional: account API elsewhere than the gateway, sub-path hosting.
+          API_URL: ${{ vars.API_URL }}
+          BASE_PATH: ${{ vars.BASE_PATH }}
+        run: npm run build
+      - name: Package web build
+        run: |
+          set -euo pipefail
+          tar -czf tetris-studio-web.tar.gz -C dist .
+          sha256sum tetris-studio-web.tar.gz > tetris-studio-web.tar.gz.sha256
       - name: Upload web build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tetris-studio-web
-          path: dist
+          path: |
+            tetris-studio-web.tar.gz
+            tetris-studio-web.tar.gz.sha256
+          if-no-files-found: error
 
-  # ---- Later phases (disabled until configured) -------------------------------
+  publish-release:
+    name: Create GitHub release
+    needs: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download web build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tetris-studio-web
+          path: release
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --verify-tag --generate-notes release/*
+
+  provenance:
+    name: Sign web build (SLSA build provenance)
+    needs: web
+    # Artifact attestations are free for public repositories only; private
+    # repositories need GitHub Enterprise Cloud. The job therefore turns on by
+    # itself once the repository is public (docs/PUBLISHING.md, "Signed
+    # releases"). Separate job, so id-token/attestations are never granted
+    # while it is skipped.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download web build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tetris-studio-web
+          path: release
+      - name: Attest build provenance (Sigstore, keyless)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/tetris-studio-web.tar.gz
+
+  # ---- Gated jobs (disabled until configured) ---------------------------------
 
   desktop-launcher:
-    name: Build launcher installers (Windows / Linux / Steam Deck)
-    needs: web
+    name: Build launcher installers (Windows / macOS / Linux / Steam Deck)
+    needs: verify-tag
     # Enable by setting repository variable ENABLE_DESKTOP_BUILDS = true.
     if: ${{ vars.ENABLE_DESKTOP_BUILDS == 'true' }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+            args: ""
+          - os: windows-latest
+            args: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: |
-          echo "TODO: package Tauri/Electron launcher + signed installer + auto-update feed"
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          # No dependency cache in release builds (cache poisoning).
+          package-manager-cache: false
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - name: Install Linux deps
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libxdo-dev
+      # No install scripts: the only packages with one are fsevents (optional,
+      # macOS file watcher, unused by the build) and esbuild (postinstall only
+      # checks its platform binary, shipped as an optional dependency).
+      # Nothing needs a rebuild; tests and build below prove it.
+      - run: npm ci --ignore-scripts
+      # The auto-updater is disabled until we have our own update host and key
+      # (docs/PUBLISHING.md), so no update feed is generated here.
+      - name: Build launcher
+        env:
+          TAURI_ARGS: ${{ matrix.args }}
+          # wss:// endpoint of the multiplayer gateway; added to the CSP
+          # connect-src of both the bundled web app and the Tauri window.
+          GATEWAY_URL: ${{ vars.GATEWAY_URL }}
+          # Optional: account API elsewhere than the gateway (https://).
+          API_URL: ${{ vars.API_URL }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          read -ra extra <<< "$TAURI_ARGS"
+          csp_patch="$RUNNER_TEMP/tauri.gateway.json"
+          node scripts/gateway-origin.mjs --tauri > "$csp_patch"
+          npx tauri build --config "$csp_patch" "${extra[@]}"
+      - name: Upload launcher artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: launcher-${{ matrix.os }}
+          path: src-tauri/target/**/release/bundle/**
+          if-no-files-found: error
 
-  store-publish:
-    name: Publish to stores (Steam / Microsoft Store / Epic)
+  steam-publish:
+    name: Publish to Steam
     needs: desktop-launcher
-    # Enable by setting repository variable ENABLE_STORE_PUBLISH = true.
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' }}
+    # Enable with ENABLE_STORE_PUBLISH=true and STORE_STEAM=true (see docs/PUBLISHING.md).
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: store-publish
+    permissions:
+      contents: read
+    env:
+      STEAM_APP_ID: ${{ vars.STEAM_APP_ID }}
+      STEAM_DEPOT_ID: ${{ vars.STEAM_DEPOT_ID }}
     steps:
-      - run: |
-          echo "TODO: steamcmd upload, MSIX submission, Epic BuildPatchTool, achievements sync"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: launcher-*
+          path: src-tauri/target/release/bundle
+          merge-multiple: true
+      - name: Render VDF templates
+        run: |
+          mkdir -p dist-steam
+          envsubst < publishing/steam/app_build.vdf  > dist-steam/app_build.vdf
+          envsubst < publishing/steam/depot_build.vdf > dist-steam/depot_build.vdf
+      - name: Upload to Steam
+        uses: game-ci/steam-deploy@1c487ecde10efac6b6630e38978187c09497c427 # v3.3.0
+        with:
+          username: ${{ secrets.STEAM_USERNAME }}
+          configVdf: ${{ secrets.STEAM_CONFIG_VDF }}
+          appId: ${{ vars.STEAM_APP_ID }}
+          buildDescription: ${{ github.ref_name }}
+          rootPath: dist-steam
+          firstDepotIdToUpload: ${{ vars.STEAM_DEPOT_ID }}
+
+  microsoft-publish:
+    name: Publish to Microsoft Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: store-publish
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download launcher artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: launcher-windows-latest
+          path: bundle
+      - name: Configure msstore CLI
+        uses: microsoft/setup-msstore-cli@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+      - name: Submit to Partner Center
+        env:
+          SELLER_ID: ${{ secrets.MSSTORE_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.MSSTORE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.MSSTORE_CLIENT_SECRET }}
+          TENANT_ID: ${{ secrets.MSSTORE_TENANT_ID }}
+        run: |
+          msstore reconfigure --sellerId "$env:SELLER_ID" --clientId "$env:CLIENT_ID" --clientSecret "$env:CLIENT_SECRET" --tenantId "$env:TENANT_ID"
+          msstore publish
+
+  epic-publish:
+    name: Publish to Epic Games Store
+    needs: desktop-launcher
+    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Fail closed: the BuildPatchTool upload is not implemented yet, so this
+      # job must not report a successful publish.
+      - name: Not implemented
+        run: |
+          echo "::error::Epic upload via BuildPatchTool is not implemented (docs/PUBLISHING.md)."
+          exit 1
