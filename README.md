@@ -130,3 +130,11 @@ The full product vision, platform targets, automation strategy, and phase plan l
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+## Contributing, security, changelog
+
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — workflow, Conventional Commits, local checks
+- [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md)
+- [SECURITY.md](./SECURITY.md) — report vulnerabilities privately
+- [CHANGELOG.md](./CHANGELOG.md) and [docs/RELEASING.md](./docs/RELEASING.md) — SemVer releases from `main` tags
+- [SUPPORT.md](./SUPPORT.md)
