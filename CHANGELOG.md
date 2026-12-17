@@ -8,6 +8,15 @@ and `docs/RELEASING.md`).
 
 ## [Unreleased]
 
+### Security
+
+- Rust dependencies: `url` 2.5.9 (RUSTSEC-2026-0592), `form_urlencoded`
+  1.2.3 and `cookie` 0.18.4 (RUSTSEC-2026-0594) in `src-tauri/Cargo.lock`.
+- Gateway image: current `node:24-slim` digest plus Debian security
+  upgrades in the runtime stage; MySQL compose image moved to the current
+  `mysql:8.4` digest and the Trivy compose ignore list re-audited with a
+  new expiry (issue #17).
+
 ### Added
 
 - Repository governance for the public repository: contributing guide, code

@@ -2,193 +2,162 @@
 # (mysql 8.4, prometheus 3.16.0, grafana 13.3.1). Used only by the CI step
 # "Scan docker-compose images" via `trivy --ignorefile`, never for the gateway image.
 #
-# Why accepted: each pinned digest is the newest upstream build of its tag as of
-# 2026-11-19 (Docker Hub). The fixed package versions exist, but the upstream
-# images have not been rebuilt with them, so no digest bump removes the findings.
-# The stack is for local use: published ports bind to 127.0.0.1, MySQL is not published.
-# Every entry expires on 2026-12-19; CI then fails again and forces a re-check
-# against new upstream digests. Tracking: GitHub issue #17.
+# Re-audited 2026-12-17 with Trivy 0.76.2 (the CI pin): mysql moved to the
+# current mysql:8.4 digest 2eefa3710282..., prometheus v3.16.0 and grafana
+# 13.3.1 digests are unchanged upstream. The fixed package versions exist,
+# but the upstream images have not been rebuilt with them, so no digest bump
+# removes the findings below. The stack is for local use: published ports
+# bind to 127.0.0.1, MySQL is not published. Every entry expires on
+# 2027-01-16; CI then fails again and forces a re-check against new upstream
+# digests. Tracking: GitHub issue #17.
 vulnerabilities:
-  - id: CVE-2026-78661
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: golang.org/x/net in bundled datasource plugins (cloudwatch, grafana-postgresql-datasource, grafana-pyroscope-datasource, influxdb, jaeger, loki, mssql, mysql, opentsdb, prometheus, stackdriver, tempo, zipkin); prom/prometheus:v3.16.0: golang.org/x/net in bin/prometheus, golang.org/x/net in bin/promtool"
-    expired_at: 2026-12-19
-  - id: CVE-2026-78669
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: golang.org/x/net in bundled datasource plugins (mysql), stdlib in bundled datasource plugins (mysql); mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-111943
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: stdlib in bundled datasource plugins (mysql); mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-78667
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: stdlib in bundled datasource plugins (mysql); mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-97031
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: stdlib in bundled datasource plugins (mysql); mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-21728
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: github.com/grafana/tempo in bundled datasource plugins (tempo)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-28377
-    statement: "No rebuilt upstream digest yet. grafana/grafana:13.3.1: github.com/grafana/tempo in bundled datasource plugins (tempo)"
-    expired_at: 2026-12-19
-  - id: GHSA-6q48-6c7w-9gw2
-    statement: "No rebuilt upstream digest yet. mysql:8.4: certifi (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-69247
-    statement: "No rebuilt upstream digest yet. mysql:8.4: cryptography (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-69249
-    statement: "No rebuilt upstream digest yet. mysql:8.4: cryptography (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: GHSA-537c-gmf6-5ccf
-    statement: "No rebuilt upstream digest yet. mysql:8.4: cryptography (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-27459
-    statement: "No rebuilt upstream digest yet. mysql:8.4: pyOpenSSL (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-44431
-    statement: "No rebuilt upstream digest yet. mysql:8.4: urllib3 (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-44432
-    statement: "No rebuilt upstream digest yet. mysql:8.4: urllib3 (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-97687
-    statement: "No rebuilt upstream digest yet. mysql:8.4: urllib3 (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-97689
-    statement: "No rebuilt upstream digest yet. mysql:8.4: urllib3 (MySQL Shell Python runtime; not used by mysqld)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-13595
-    statement: "No rebuilt upstream digest yet. mysql:8.4: libblkid (Oracle Linux 9 package), libmount (Oracle Linux 9 package), libsmartcols (Oracle Linux 9 package), libuuid (Oracle Linux 9 package)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-53613
-    statement: "No rebuilt upstream digest yet. mysql:8.4: libblkid (Oracle Linux 9 package), libmount (Oracle Linux 9 package), libsmartcols (Oracle Linux 9 package), libuuid (Oracle Linux 9 package)"
-    expired_at: 2026-12-19
   - id: CVE-2025-61726
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2025-61729
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2025-68121
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-107494
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: libcrypto3, libssl3"
+    expired_at: 2027-01-16
+  - id: CVE-2026-111943
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-116591
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: github.com/klauspost/compress"
+    expired_at: 2027-01-16
+  - id: CVE-2026-124709
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: libcrypto3, libssl3"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137181
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: github.com/openfga/openfga"
+    expired_at: 2027-01-16
+  - id: CVE-2026-140044
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: busybox, busybox-binsh, ssl_client"
+    expired_at: 2027-01-16
+  - id: CVE-2026-144304
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): certifi"
+    expired_at: 2027-01-16
+  - id: CVE-2026-21728
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: github.com/grafana/tempo"
+    expired_at: 2027-01-16
   - id: CVE-2026-25679
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-27145
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-27459
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): pyOpenSSL"
+    expired_at: 2027-01-16
+  - id: CVE-2026-28377
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: github.com/grafana/tempo"
+    expired_at: 2027-01-16
   - id: CVE-2026-32280
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-32281
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-32283
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-33811
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-33814
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-33818
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-38754
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). grafana/grafana:13.3.1: busybox, busybox-binsh, ssl_client"
+    expired_at: 2027-01-16
   - id: CVE-2026-39820
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-39821
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-39822
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-39836
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-42499
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-42504
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-44431
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): urllib3"
+    expired_at: 2027-01-16
+  - id: CVE-2026-44432
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): urllib3"
+    expired_at: 2027-01-16
   - id: CVE-2026-56853
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-56858
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-56859
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-56860
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
   - id: CVE-2026-56862
-    statement: "No rebuilt upstream digest yet. mysql:8.4: gosu (Go stdlib; only runs in the entrypoint to drop root)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-107364
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-107708
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-107778
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-107884
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-111423
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112314
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112315
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112316
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112317
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112318
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112319
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112320
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112321
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112322
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-112323
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-118380
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-119079
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-71199
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-71200
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). mysql:8.4: krb5-libs (Oracle Linux 9 client library; mysqld runs no KDC or kadmind, MySQL is not published)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-97054
-    statement: "No rebuilt upstream digest yet (advisory published 2026-11-19). Go stdlib net/http MaxBytesReader: mysql:8.4 gosu (no HTTP server), prom/prometheus:v3.16.0 and grafana/grafana:13.3.1 (published on 127.0.0.1 only)"
-    expired_at: 2026-12-19
-  - id: CVE-2026-53615
-    statement: "No rebuilt upstream digest yet. mysql:8.4 (oracle 9.8): util-linux libraries libblkid, libmount, libsmartcols and libuuid 2.37.4-25.0.1.el9, fixed in 2.37.4-28.0.1.el9_9.1. Docker Hub mysql:8.4 is still a81d0439... (last updated 2026-11-03). util-linux partition-metadata parsing; the container never probes block devices, MySQL is not published."
-    expired_at: 2026-12-19
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-69247
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): cryptography"
+    expired_at: 2027-01-16
+  - id: CVE-2026-69249
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): cryptography"
+    expired_at: 2027-01-16
+  - id: CVE-2026-78661
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). prom/prometheus:v3.16.0: golang.org/x/net; grafana/grafana:13.3.1: golang.org/x/net"
+    expired_at: 2027-01-16
+  - id: CVE-2026-78667
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-78669
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; grafana/grafana:13.3.1: golang.org/x/net, stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97031
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97044
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; prom/prometheus:v3.16.0: golang.org/x/net, stdlib; grafana/grafana:13.3.1: golang.org/x/net, stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97047
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; prom/prometheus:v3.16.0: golang.org/x/net, stdlib; grafana/grafana:13.3.1: golang.org/x/net, stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97048
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; prom/prometheus:v3.16.0: stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97049
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; prom/prometheus:v3.16.0: stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97050
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). prom/prometheus:v3.16.0: stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97053
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): stdlib; prom/prometheus:v3.16.0: stdlib; grafana/grafana:13.3.1: stdlib"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97687
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): urllib3"
+    expired_at: 2027-01-16
+  - id: CVE-2026-97689
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): urllib3"
+    expired_at: 2027-01-16
+  - id: GHSA-537c-gmf6-5ccf
+    statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): cryptography"
+    expired_at: 2027-01-16

@@ -6,7 +6,7 @@
 # the production dependencies (mysql2, ws). No TypeScript loader at runtime.
 
 # node:24-slim, pinned by digest (update together with the tag).
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -15,12 +15,12 @@ COPY server/src ./src
 COPY src /app/src
 RUN npm run build
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS deps
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 ENV NODE_ENV=production \
     PORT=8080 \
     METRICS_PORT=9464
@@ -28,6 +28,12 @@ WORKDIR /app/server
 # The runtime only runs `node`: drop npm, npx and corepack shipped with the base
 # image (less attack surface; their bundled dependencies carry CVEs that never
 # run here, e.g. undici and brace-expansion inside npm).
+# Pull fixed Debian security packages the pinned base digest does not carry
+# yet (Trivy gate: libpam, libzstd, libc, login/passwd, zlib HIGH findings
+# with fixed deb12 versions). Package lists are dropped again afterwards.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack       /usr/local/bin/yarn /usr/local/bin/yarnpkg /usr/local/bin/pnpm /usr/local/bin/pnpx
 # Application files stay root-owned and read-only for the runtime user.
 COPY --from=deps /app/server/node_modules ./node_modules
