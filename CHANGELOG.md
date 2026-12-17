@@ -10,9 +10,11 @@ and `docs/RELEASING.md`).
 
 ### Added
 
-- Repository governance for the public repository: contributing guide, code
-  of conduct, security policy, issue and pull request templates, CodeQL and
-  OpenSSF Scorecard workflows, release notes categories.
+- Repository governance for the planned public repository: contributing guide,
+  code of conduct, security policy, issue and pull request templates, release
+  notes categories. CodeQL and OpenSSF Scorecard workflows are still pending:
+  they need the repository to be public and cannot be written through the
+  current GitHub App integration (no `workflows` permission), see #32.
 
 ## [0.1.0]
 
