@@ -1,0 +1,16 @@
+name: Documentation
+description: Missing, wrong or unclear documentation
+labels: [documentation]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is missing or wrong, and where?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+    validations:
+      required: true
