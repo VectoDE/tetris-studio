@@ -6,7 +6,7 @@
 # the production dependencies (mysql2, ws). No TypeScript loader at runtime.
 
 # node:24-slim, pinned by digest (update together with the tag).
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS build
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS build
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --ignore-scripts
@@ -15,12 +15,12 @@ COPY server/src ./src
 COPY src /app/src
 RUN npm run build
 
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS deps
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS deps
 WORKDIR /app/server
 COPY server/package.json server/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
-FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 ENV NODE_ENV=production \
     PORT=8080 \
     METRICS_PORT=9464
