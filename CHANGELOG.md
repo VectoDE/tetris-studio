@@ -8,6 +8,14 @@ and `docs/RELEASING.md`).
 
 ## [Unreleased]
 
+### Removed
+
+- Orphaned temporary workflow entries "Lock refresh (temporary)" and
+  "Cargo.lock update (temporary)". The workflow files were already gone from
+  `main`; their historical runs (18/19 Nov 2026, all successful) were deleted
+  so `actions/workflows` matches the repository again. Cargo lockfile updates
+  are covered by Dependabot for `src-tauri` (issue #46).
+
 ### Security
 
 - Rust dependencies: `url` 2.5.9 (RUSTSEC-2026-0592), `form_urlencoded`
