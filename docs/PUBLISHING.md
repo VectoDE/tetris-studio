@@ -118,10 +118,12 @@ when enabled, the launcher and store jobs. There are no promotion branches.
 Status: prepared, active once the repository is public.
 
 - The `provenance` job in `release.yml` signs the web bundle
-  (`tetris-studio-web.tar.gz`) with `actions/attest-build-provenance`:
-  a keyless Sigstore signature over SLSA build provenance (which workflow,
-  commit and tag built it). Check a download with
-  `gh attestation verify tetris-studio-web.tar.gz -R VectoDE/tetris-studio`.
+  (`tetris-studio-web.tar.gz`) and the CycloneDX SBOM (`sbom.cdx.json`) with
+  `actions/attest-build-provenance`: a keyless Sigstore signature over SLSA
+  build provenance (which workflow, commit and tag built it). Check a
+  download with
+  `gh attestation verify tetris-studio-web.tar.gz -R VectoDE/tetris-studio`
+  or `gh attestation verify sbom.cdx.json -R VectoDE/tetris-studio`.
 - Artifact attestations are free for public repositories only. For private
   repositories GitHub requires GitHub Enterprise Cloud
   ([attest-build-provenance README](https://github.com/actions/attest-build-provenance)).

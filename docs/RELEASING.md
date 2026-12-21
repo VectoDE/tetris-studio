@@ -21,9 +21,14 @@ may still contain breaking changes; the first stable release will be `1.0.0`.
    pull request.
 3. After merging, tag the merge commit on `main`: `git tag vX.Y.Z` and push
    the tag. The release workflow verifies the tag points at `main`, builds
-   the web app and desktop artifacts, and publishes the GitHub Release with
-   generated notes (categories in `.github/release.yml`) and checksums.
-4. Store publishing stays disabled until the owner configures the
+   the web app and desktop artifacts, generates a CycloneDX SBOM, and
+   publishes the GitHub Release with generated notes (categories in
+   `.github/release.yml`), checksums and the SBOM.
+4. To re-run or backfill the assets of an existing tag (for example after a
+   failed or incomplete run), start the workflow manually:
+   `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. The build still
+   uses the tag's commit, and existing assets are replaced (`--clobber`).
+5. Store publishing stays disabled until the owner configures the
    `store-publish` environment and store secrets (see `docs/PUBLISHING.md`).
 
 Never move or delete a published tag; ship a new patch release instead.
