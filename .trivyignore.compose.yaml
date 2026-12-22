@@ -161,3 +161,27 @@ vulnerabilities:
   - id: GHSA-537c-gmf6-5ccf
     statement: "No rebuilt upstream digest yet (checked 2026-12-17). mysql:8.4 (digest 2eefa371): cryptography"
     expired_at: 2027-01-16
+  # Newly disclosed on 2026-12-21, same policy and expiry as the entries above:
+  # the fixed package versions exist, but the pinned upstream images have not
+  # been rebuilt with them (no digest bump removes the findings).
+  - id: CVE-2026-124747
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). grafana/grafana:13.3.1: busybox, busybox-binsh, ssl_client"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137067
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): libxml2"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137068
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): libxml2"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137072
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): libxml2"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137073
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): libxml2"
+    expired_at: 2027-01-16
+  - id: CVE-2026-137075
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): libxml2"
+    expired_at: 2027-01-16
+  - id: CVE-2026-146838
+    statement: "No rebuilt upstream digest yet (checked 2026-12-21). mysql:8.4 (digest 2eefa371): glibc, glibc-common, glibc-minimal-langpack"
+    expired_at: 2027-01-16
