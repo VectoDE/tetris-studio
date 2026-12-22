@@ -28,6 +28,7 @@ may still contain breaking changes; the first stable release will be `1.0.0`.
    failed or incomplete run), start the workflow manually:
    `gh workflow run release.yml --ref main -f tag=vX.Y.Z`. The build still
    uses the tag's commit, and existing assets are replaced (`--clobber`).
+   Store publishing runs only on tag pushes, never on a manual dispatch.
 5. Store publishing stays disabled until the owner configures the
    `store-publish` environment and store secrets (see `docs/PUBLISHING.md`).
 

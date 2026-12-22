@@ -224,7 +224,9 @@ jobs:
     name: Publish to Steam
     needs: desktop-launcher
     # Enable with ENABLE_STORE_PUBLISH=true and STORE_STEAM=true (see docs/PUBLISHING.md).
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
+    # Only real tag pushes publish to stores; a manual dispatch is for
+    # GitHub Release asset backfills of an existing tag.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: store-publish
@@ -261,7 +263,8 @@ jobs:
   microsoft-publish:
     name: Publish to Microsoft Store
     needs: desktop-launcher
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
+    # Tag pushes only, see steam-publish.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     environment: store-publish
@@ -291,7 +294,8 @@ jobs:
   epic-publish:
     name: Publish to Epic Games Store
     needs: desktop-launcher
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
+    # Tag pushes only, see steam-publish.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
