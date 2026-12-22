@@ -10,6 +10,15 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Re-run or backfill a release for an existing tag (assets are replaced):
+  #   gh workflow run release.yml --ref main -f tag=v0.1.0
+  # The tag is checked out for the build and must point at main.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag (vX.Y.Z) to rebuild and (re)publish"
+        required: true
+        type: string
 
 permissions: {}
 
@@ -29,11 +38,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - name: Tag commit must be on main
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          git merge-base --is-ancestor HEAD origin/main
 
   web:
     name: Build web app
@@ -48,6 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -58,6 +69,8 @@ jobs:
       # checks its platform binary, shipped as an optional dependency).
       # Nothing needs a rebuild; tests and build below prove it.
       - run: npm ci --ignore-scripts
+      - name: Generate SBOM (CycloneDX)
+        run: npm sbom --sbom-format cyclonedx > sbom.cdx.json
       - run: npm test
       - name: Build (CSP connect-src includes the gateway from vars.GATEWAY_URL)
         env:
@@ -78,6 +91,7 @@ jobs:
           path: |
             tetris-studio-web.tar.gz
             tetris-studio-web.tar.gz.sha256
+            sbom.cdx.json
           if-no-files-found: error
 
   publish-release:
@@ -93,12 +107,20 @@ jobs:
         with:
           name: tetris-studio-web
           path: release
-      - name: Create release
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes release/*
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Re-run or backfill: the release already exists, so replace the
+            # assets instead of failing in `gh release create`.
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" --verify-tag --generate-notes release/*
+          fi
 
   provenance:
     name: Sign web build (SLSA build provenance)
@@ -124,7 +146,9 @@ jobs:
       - name: Attest build provenance (Sigstore, keyless)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release/tetris-studio-web.tar.gz
+          subject-path: |
+            release/tetris-studio-web.tar.gz
+            release/sbom.cdx.json
 
   # ---- Gated jobs (disabled until configured) ---------------------------------
 
@@ -151,6 +175,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.inputs.tag || github.ref }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -199,7 +224,9 @@ jobs:
     name: Publish to Steam
     needs: desktop-launcher
     # Enable with ENABLE_STORE_PUBLISH=true and STORE_STEAM=true (see docs/PUBLISHING.md).
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
+    # Only real tag pushes publish to stores; a manual dispatch is for
+    # GitHub Release asset backfills of an existing tag.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_STEAM == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: store-publish
@@ -236,7 +263,8 @@ jobs:
   microsoft-publish:
     name: Publish to Microsoft Store
     needs: desktop-launcher
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
+    # Tag pushes only, see steam-publish.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_MICROSOFT == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     environment: store-publish
@@ -266,7 +294,8 @@ jobs:
   epic-publish:
     name: Publish to Epic Games Store
     needs: desktop-launcher
-    if: ${{ vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
+    # Tag pushes only, see steam-publish.
+    if: ${{ github.event_name == 'push' && vars.ENABLE_STORE_PUBLISH == 'true' && vars.STORE_EPIC == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
